@@ -19,8 +19,10 @@ const gemini = require('./lib/gemini');
 const { renderProject, FORMATS } = require('./lib/render');
 
 const ROOT = __dirname;
-const DATA_DIR = path.join(ROOT, 'data');
-const OUTPUT_DIR = path.join(ROOT, 'output');
+// On Vercel (serverless) the app directory is read-only; use /tmp for storage.
+const STORAGE_ROOT = process.env.VERCEL ? '/tmp/ai-video-studio' : ROOT;
+const DATA_DIR = path.join(STORAGE_ROOT, 'data');
+const OUTPUT_DIR = path.join(STORAGE_ROOT, 'output');
 const DB_FILE = path.join(DATA_DIR, 'projects.json');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
@@ -332,9 +334,11 @@ app.put('/api/settings', wrap(async (req, res) => {
 app.get('/api/health', (req, res) => res.json({ ok: true, geminiConfigured: gemini.hasKey() }));
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
+if (require.main === module) app.listen(PORT, () => {
   console.log(`Fully Automated AI Video Production Studio running at http://localhost:${PORT}`);
   console.log(gemini.hasKey()
     ? 'Gemini: configured (AI ideas/scripts + TTS voiceover enabled)'
     : 'Gemini: not configured — offline template mode (set GEMINI_API_KEY to enable AI + voiceover)');
 });
+
+module.exports = app;
