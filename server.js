@@ -131,6 +131,7 @@ function ttsConfig(req, cfg) {
   return llm.resolveTtsConfig({
     ttsKey: headerValue(req, 'x-tts-api-key'),
     ttsProvider: headerValue(req, 'x-tts-provider'),
+    ttsModel: headerValue(req, 'x-tts-model'),
     llmConfig: cfg || llmConfig(req),
   });
 }
@@ -280,7 +281,8 @@ app.get('/api/providers', wrap(async (req, res) => {
   res.json({
     providers: llm.PROVIDERS.map((p) => ({
       id: p.id, name: p.name, keyHint: p.keyHint,
-      defaultModel: p.defaultModel, models: p.models, tts: p.tts,
+      defaultModel: p.defaultModel, models: p.models,
+      ttsModels: p.ttsModels || [], tts: p.tts,
     })),
     serverKeyConfigured: llm.serverKeyConfigured(),
   });
@@ -960,6 +962,22 @@ app.post('/api/projects/:id/publish/:platform', wrap(async (req, res) => {
   project.status = 'published';
   saveDb(db);
   res.json({ ok: true, platform, id: outcome.id, url: outcome.url || null });
+}));
+
+// ---------- Dynamic model discovery (latest models from the user's key) ----------
+app.post('/api/llm/models', wrap(async (req, res) => {
+  // scope 'tts' lists models for the separate voiceover key when one is set;
+  // otherwise the main LLM key (which also covers Gemini/OpenAI TTS models).
+  let cfg;
+  if (req.body?.scope === 'tts' && headerValue(req, 'x-tts-api-key')) {
+    const tts = ttsConfig(req);
+    if (tts.error || !tts.key) throw badRequest(tts.error || 'No voiceover key available to list models.');
+    cfg = { key: tts.key, provider: tts.provider, model: '', configured: true, source: 'byok' };
+  } else {
+    cfg = llmConfig(req);
+  }
+  const out = await llm.listModels(cfg);
+  res.json(out);
 }));
 
 // ---------- Test your LLM key ----------

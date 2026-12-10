@@ -66,6 +66,26 @@ quota. No key? The studio still works offline in template mode.
 Provider and model can be overridden in Settings (dropdowns + custom model
 name), which also resolves the DeepSeek/OpenAI key-format ambiguity.
 
+### Latest models, discovered from your key
+
+Model lists are **not hardcoded**: saving or testing a key (or clicking
+**Refresh models**) asks the provider which models your key can actually
+access — Gemini `GET /v1beta/models`, Anthropic `GET /v1/models`, and
+`GET /models` for OpenAI-compatible providers — via
+`POST /api/llm/models`. The Settings dropdown is populated with that real
+list, sorted newest-first (generation version parsed from the model id;
+pro/flash/flash-lite and stable/preview ordering within a generation),
+TTS models are grouped separately, and the newest sensible default is
+auto-selected (newest stable flash-tier model for Gemini) unless you set
+an explicit custom model. A **TTS model** dropdown in the Voiceover card
+selects among the discovered text-to-speech models; if a selected model
+404s on your key, generation retries once on the known-good default and
+tells you. When a new Gemini (or other provider) model launches, it
+appears here automatically — no app update needed. If discovery fails,
+the built-in fallback list (several Gemini generations, with
+`gemini-2.5-flash` as the known-good default) stays available and the
+reason is shown.
+
 ## Bring Your Own Key (BYOK) + social tokens
 
 - Keys and social access tokens are stored **only in your browser**
@@ -192,6 +212,7 @@ configuration at all.
 | `GET /api/dashboard` | Stats + recent projects |
 | `GET /api/topics?theme=&ai=1` | Topic ideas (templates or AI) |
 | `POST /api/llm/test` | Test the BYOK key/provider/model with a tiny AI call |
+| `POST /api/llm/models` | List latest models available to the BYOK key (dynamic discovery; `{scope:"tts"}` for the voiceover key) |
 | `POST /api/projects` | Create project `{prompt/topic, mode, language, format, tone, creativity, sceneCount, …}` |
 | `POST /api/projects/:id/pipeline/:stage` | Run one automated stage: `topic`, `script`, `scenes`, `voiceover`, `render`, `seo` |
 | `POST/PUT /api/projects/:id/script` | Generate / save script |

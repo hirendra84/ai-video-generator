@@ -523,7 +523,9 @@
         </div>
         <p class="hint">Works with Gemini, OpenAI, Anthropic, Groq, OpenRouter, xAI and DeepSeek.
         Paste a key and the provider is detected automatically — override it below if needed
-        (DeepSeek keys look like OpenAI keys). New here? See <a href="#" data-goto="guide">step 1 of the Guide</a>
+        (DeepSeek keys look like OpenAI keys). Saving or testing a key loads the <strong>latest models
+        available to your key</strong> directly from the provider and selects the newest sensible default.
+        New here? See <a href="#" data-goto="guide">step 1 of the Guide</a>
         for where to get a free key.</p>
         <label class="field"><span>API key</span>
           <input id="llmKeyInput" type="password" placeholder="Paste your API key" autocomplete="off">
@@ -543,8 +545,10 @@
         <div class="row" style="margin:18px 0 0">
           <button id="llmSaveBtn" class="primary"><img src="https://img.icons8.com/fluency/96/key.png" alt="">Save key</button>
           <button id="llmTestBtn"><img src="https://img.icons8.com/fluency/96/checkmark.png" alt="">Test key</button>
+          <button id="llmModelsRefreshBtn"><img src="https://img.icons8.com/fluency/96/refresh.png" alt="">Refresh models</button>
           <button id="llmRemoveBtn" class="danger-ghost">Remove key</button>
         </div>
+        <div class="status-line" id="llmModelsNote"></div>
         <div class="status-line" id="llmTestResult"></div>
         <div class="status-line" id="llmStatus"></div>
         <div class="callout info"><img src="https://img.icons8.com/fluency/96/lock.png" alt="">
@@ -573,11 +577,16 @@
               <option value="openai">OpenAI</option>
             </select>
           </label>
+          <label class="field"><span>TTS model (voiceover)</span>
+            <select id="ttsModelSelect"></select>
+          </label>
         </div>
         <div class="row" style="margin:18px 0 0">
           <button id="ttsSaveBtn" class="primary"><img src="https://img.icons8.com/fluency/96/microphone.png" alt="">Save TTS key</button>
+          <button id="ttsModelsRefreshBtn"><img src="https://img.icons8.com/fluency/96/refresh.png" alt="">Refresh TTS models</button>
           <button id="ttsRemoveBtn" class="danger-ghost">Remove TTS key</button>
         </div>
+        <div class="status-line" id="ttsModelsNote"></div>
         <div class="status-line" id="ttsStatus"></div>
       </div>
 

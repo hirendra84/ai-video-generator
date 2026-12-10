@@ -17,8 +17,14 @@ const LS = {
   llmProvider: 'avs.llm.provider',      // explicit choice, '' = auto
   llmModel: 'avs.llm.model',            // dropdown choice
   llmCustomModel: 'avs.llm.customModel',
+  llmModelProvider: 'avs.llm.modelProvider',        // provider the saved model belongs to
+  llmCustomModelProvider: 'avs.llm.customModelProvider',
+  llmDiscovered: 'avs.llm.discoveredModels',        // cached {provider, models, recommended, recommendedTts}
   ttsKey: 'avs.tts.apiKey',
   ttsProvider: 'avs.tts.provider',
+  ttsModel: 'avs.tts.model',                        // selected voiceover model
+  ttsModelProvider: 'avs.tts.modelProvider',
+  ttsDiscovered: 'avs.tts.discoveredModels',
   ytToken: 'avs.social.youtubeToken',
   igUserId: 'avs.social.instagramUserId',
   igToken: 'avs.social.instagramToken',
@@ -53,9 +59,13 @@ function detectProvider(key) {
 // Fallback catalog if /api/providers is unavailable; replaced by server data when it loads.
 let PROVIDERS = [
   { id: 'gemini', name: 'Google Gemini', keyHint: 'AIza… or AQ.…', defaultModel: 'gemini-2.5-flash', tts: true,
-    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'] },
+    models: ['gemini-3.1-flash', 'gemini-3.1-pro', 'gemini-3-flash', 'gemini-3-pro',
+      'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'],
+    ttsModels: ['gemini-3.1-flash-preview-tts', 'gemini-3-flash-preview-tts',
+      'gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts'] },
   { id: 'openai', name: 'OpenAI', keyHint: 'sk-… / sk-proj-…', defaultModel: 'gpt-4o-mini', tts: true,
-    models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'] },
+    models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'],
+    ttsModels: ['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd'] },
   { id: 'anthropic', name: 'Anthropic', keyHint: 'sk-ant-…', defaultModel: 'claude-sonnet-4-5', tts: false,
     models: ['claude-sonnet-4-5', 'claude-haiku-4-5'] },
   { id: 'groq', name: 'Groq', keyHint: 'gsk_…', defaultModel: 'llama-3.3-70b-versatile', tts: false,
@@ -78,13 +88,25 @@ function effectiveLlmModel() {
   const provider = effectiveLlmProvider();
   const own = (providerById(provider) || {}).models || [];
   // A saved model from a previous provider must not be sent to the new
-  // provider (it 404s). Ignore known models of other providers.
-  const usable = (m) => m && (own.includes(m)
-    || !PROVIDERS.some((p) => p.id !== provider && (p.models || []).includes(m)));
+  // provider (it 404s). Ignore known models of other providers, and any
+  // saved/discovered model recorded against a different provider.
+  const usable = (m, mProvider) => m
+    && (!mProvider || mProvider === provider)
+    && (own.includes(m)
+      || !PROVIDERS.some((p) => p.id !== provider && (p.models || []).includes(m)));
   const custom = store.get(LS.llmCustomModel);
   const saved = store.get(LS.llmModel);
-  return (usable(custom) && custom) || (usable(saved) && saved)
+  return (usable(custom, store.get(LS.llmCustomModelProvider)) && custom)
+    || (usable(saved, store.get(LS.llmModelProvider)) && saved)
     || (providerById(provider) || {}).defaultModel || '';
+}
+function effectiveTtsModel() {
+  const provider = effectiveTtsProvider()
+    || (['gemini', 'openai'].includes(effectiveLlmProvider()) ? effectiveLlmProvider() : '');
+  const saved = store.get(LS.ttsModel);
+  const savedProvider = store.get(LS.ttsModelProvider);
+  if (saved && (!savedProvider || savedProvider === provider)) return saved;
+  return '';
 }
 function effectiveTtsProvider() {
   return store.get(LS.ttsProvider) || detectProvider(store.get(LS.ttsKey));
@@ -116,6 +138,7 @@ function authHeaders() {
   set('x-llm-model', store.get(LS.llmKey) ? effectiveLlmModel() : '');
   set('x-tts-api-key', store.get(LS.ttsKey));
   set('x-tts-provider', effectiveTtsProvider());
+  set('x-tts-model', effectiveTtsModel());
   set('x-youtube-token', store.get(LS.ytToken));
   set('x-instagram-token', store.get(LS.igToken));
   set('x-instagram-user-id', store.get(LS.igUserId));
@@ -301,16 +324,53 @@ async function loadProviders() {
     `<option value="${esc(p.id)}">${esc(p.name)}${p.tts ? ' (text + voice)' : ''}</option>`).join('');
   sel.value = store.get(LS.llmProvider) || 'auto';
   refreshModelDropdown();
+  refreshTtsModelDropdown();
   updateKeyIndicator();
+  // First visit with a saved key but no cached discovery: load the real
+  // model list so the dropdown shows the latest models immediately.
+  if (store.get(LS.llmKey)
+    && (!discoveredLlm || discoveredLlm.provider !== effectiveLlmProvider())) {
+    loadDiscoveredModels({ autoSelect: false }).catch(() => {});
+  }
 }
 function currentSettingsProvider() {
   const chosen = $('llmProviderSelect').value;
   if (chosen && chosen !== 'auto') return chosen;
   return detectProvider($('llmKeyInput').value) || effectiveLlmProvider() || 'gemini';
 }
+/* ----- dynamic model discovery: latest models from the user's own key ----- */
+function readDiscovered(lsKey) {
+  try {
+    const parsed = JSON.parse(store.get(lsKey) || 'null');
+    return parsed && Array.isArray(parsed.models) ? parsed : null;
+  } catch { return null; }
+}
+let discoveredLlm = readDiscovered(LS.llmDiscovered);   // {provider, models, recommended, recommendedTts, count}
+let discoveredTts = readDiscovered(LS.ttsDiscovered);
+
 function refreshModelDropdown() {
-  const provider = providerById(currentSettingsProvider());
+  const providerId = currentSettingsProvider();
+  const provider = providerById(providerId);
   const sel = $('llmModelSelect');
+  const discovered = discoveredLlm && discoveredLlm.provider === providerId
+    ? discoveredLlm.models : null;
+  if (discovered && discovered.length) {
+    const generation = discovered.filter((m) => !m.tts);
+    const tts = discovered.filter((m) => m.tts);
+    const option = (m) => `<option value="${esc(m.id)}">${esc(m.displayName && m.displayName !== m.id ? `${m.id} — ${m.displayName}` : m.id)}</option>`;
+    sel.innerHTML =
+      `<optgroup label="Generation models (from your key)">${generation.map(option).join('')}</optgroup>`
+      + (tts.length
+        ? `<optgroup label="TTS models (select in Voiceover card)">${tts.map((m) =>
+            `<option value="${esc(m.id)}" disabled>${esc(m.id)}</option>`).join('')}</optgroup>`
+        : '');
+    const saved = store.get(LS.llmModel);
+    const savedOk = saved && generation.some((m) => m.id === saved)
+      && (!store.get(LS.llmModelProvider) || store.get(LS.llmModelProvider) === providerId);
+    if (savedOk) sel.value = saved;
+    else if (discoveredLlm.recommended) sel.value = discoveredLlm.recommended;
+    return;
+  }
   const models = provider && Array.isArray(provider.models) && provider.models.length
     ? provider.models : [provider ? provider.defaultModel : ''].filter(Boolean);
   sel.innerHTML = models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('')
@@ -318,6 +378,108 @@ function refreshModelDropdown() {
   const saved = store.get(LS.llmModel);
   if (saved && models.includes(saved)) sel.value = saved;
   else if (provider && provider.defaultModel) sel.value = provider.defaultModel;
+}
+
+function currentTtsSettingsProvider() {
+  const chosen = $('ttsProviderSelect').value;
+  if (chosen && chosen !== 'auto') return chosen;
+  return detectProvider($('ttsKeyInput').value) || effectiveTtsProvider()
+    || (['gemini', 'openai'].includes(effectiveLlmProvider()) ? effectiveLlmProvider() : 'gemini');
+}
+function refreshTtsModelDropdown() {
+  const sel = $('ttsModelSelect');
+  if (!sel) return;
+  const providerId = currentTtsSettingsProvider();
+  // Prefer the TTS-key discovery; fall back to main-key discovery when the
+  // main provider does voiceover (Gemini/OpenAI).
+  const discovered = (discoveredTts && discoveredTts.provider === providerId && discoveredTts)
+    || (discoveredLlm && discoveredLlm.provider === providerId && discoveredLlm)
+    || null;
+  const discoveredTtsModels = discovered
+    ? discovered.models.filter((m) => m.tts) : [];
+  const builtIn = (providerById(providerId) || {}).ttsModels || [];
+  const models = discoveredTtsModels.length
+    ? discoveredTtsModels.map((m) => m.id) : builtIn;
+  sel.innerHTML = '<option value="">Provider default TTS model</option>'
+    + models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
+  const saved = store.get(LS.ttsModel);
+  if (saved && models.includes(saved)
+    && (!store.get(LS.ttsModelProvider) || store.get(LS.ttsModelProvider) === providerId)) {
+    sel.value = saved;
+  } else if (discovered && discovered.recommendedTts && models.includes(discovered.recommendedTts)) {
+    sel.value = discovered.recommendedTts;
+  } else {
+    sel.value = '';
+  }
+}
+
+function modelsNote(noteId, html) {
+  const note = $(noteId);
+  if (note) note.innerHTML = html;
+}
+
+/**
+ * Load the real model list for a key from the provider (via the server).
+ * opts: {scope:'llm'|'tts', typedKey, provider, autoSelect}
+ * On failure the built-in list stays and the note explains why.
+ */
+async function loadDiscoveredModels({ scope = 'llm', typedKey = '', provider = '', autoSelect = false } = {}) {
+  const isTts = scope === 'tts';
+  const noteId = isTts ? 'ttsModelsNote' : 'llmModelsNote';
+  const headers = {};
+  if (typedKey) {
+    if (isTts) {
+      headers['x-tts-api-key'] = typedKey;
+      if (provider) headers['x-tts-provider'] = provider;
+    } else {
+      headers['x-llm-api-key'] = typedKey;
+      if (provider) headers['x-llm-provider'] = provider;
+    }
+  }
+  modelsNote(noteId, '<span class="spinner"></span><span>Loading latest models from your key…</span>');
+  try {
+    const data = await api('/api/llm/models', {
+      method: 'POST', body: { scope }, headers,
+    });
+    const record = {
+      provider: data.provider, models: data.models || [],
+      recommended: data.recommended || null,
+      recommendedTts: data.recommendedTts || null,
+      count: data.count || (data.models || []).length,
+    };
+    if (isTts) {
+      discoveredTts = record;
+      store.set(LS.ttsDiscovered, JSON.stringify(record));
+    } else {
+      discoveredLlm = record;
+      store.set(LS.llmDiscovered, JSON.stringify(record));
+    }
+    // Auto-select newest sensible defaults (explicit custom model wins).
+    if (autoSelect && !isTts && record.recommended && !store.get(LS.llmCustomModel)) {
+      store.set(LS.llmModel, record.recommended);
+      store.set(LS.llmModelProvider, record.provider);
+    }
+    if (record.recommendedTts
+      && (autoSelect || !store.get(LS.ttsModel))) {
+      store.set(LS.ttsModel, record.recommendedTts);
+      store.set(LS.ttsModelProvider, record.provider);
+    }
+    refreshModelDropdown();
+    refreshTtsModelDropdown();
+    const ttsCount = record.models.filter((m) => m.tts).length;
+    modelsNote(noteId,
+      `<span class="dot on"></span><span><strong>${record.count} models loaded from your ${esc(providerName(record.provider))} key</strong>`
+      + `${record.recommended ? ` — newest default: <strong>${esc(record.recommended)}</strong>` : ''}`
+      + `${ttsCount ? ` · ${ttsCount} TTS model${ttsCount === 1 ? '' : 's'} available for voiceover` : ''}.</span>`);
+    return record;
+  } catch (err) {
+    refreshModelDropdown();
+    refreshTtsModelDropdown();
+    modelsNote(noteId,
+      `<span class="dot off"></span><span>Could not load models from your key (${esc(err.message)}) `
+      + 'Showing the built-in model list instead — generation still works, and Refresh models retries discovery.</span>');
+    return null;
+  }
 }
 function detectNote(inputId, noteId, overrideProvider) {
   const key = $(inputId).value.trim();
@@ -371,6 +533,7 @@ function renderKeyStatuses() {
   $('ttsKeyInput').value = '';
   $('ttsKeyInput').placeholder = hasTts ? 'TTS key saved (paste a new one to replace)' : 'Paste a Gemini or OpenAI key';
   $('ttsProviderSelect').value = store.get(LS.ttsProvider) || 'auto';
+  refreshTtsModelDropdown();
 
   const social = socialStatus();
   const paint = (dotId, textId, on, label) => {
@@ -402,10 +565,16 @@ $('llmSaveBtn').addEventListener('click', async () => {
   store.set(LS.llmModel, $('llmModelSelect').value);
   store.set(LS.llmCustomModel, $('llmCustomModel').value.trim());
   const provider = effectiveLlmProvider();
+  store.set(LS.llmModelProvider, provider || '');
+  store.set(LS.llmCustomModelProvider, $('llmCustomModel').value.trim() ? (provider || '') : '');
   if (!provider) toast('Key saved, but the provider could not be detected — choose it in the dropdown.', 'error');
   else toast(`${providerName(provider)} key saved in this browser. AI generation is ON.`, 'success');
   renderKeyStatuses();
   loadSettings().catch(() => {});
+  // Load the latest models this key can access and select the newest default.
+  loadDiscoveredModels({ autoSelect: true })
+    .then(() => renderKeyStatuses())
+    .catch(() => {});
 });
 $('llmTestBtn').addEventListener('click', async (e) => {
   // Test the typed key if present (before saving), else the saved key.
@@ -439,14 +608,37 @@ $('llmTestBtn').addEventListener('click', async (e) => {
   } catch (err) {
     $('llmTestResult').innerHTML = `<span class="dot off"></span><span><strong>Key test failed.</strong> ${esc(err.message)}</span>`;
   }
+  // Testing a key also loads its real model list (latest models win).
+  loadDiscoveredModels({ typedKey, provider, autoSelect: true })
+    .then(() => renderKeyStatuses())
+    .catch(() => {});
+});
+$('llmModelsRefreshBtn').addEventListener('click', async (e) => {
+  const typedKey = $('llmKeyInput').value.trim();
+  const chosen = $('llmProviderSelect').value;
+  const provider = chosen !== 'auto' ? chosen : (detectProvider(typedKey) || effectiveLlmProvider());
+  if (!typedKey && !store.get(LS.llmKey) && !serverKeyConfigured) {
+    modelsNote('llmModelsNote', '<span class="dot off"></span><span>Paste and save your API key first — models are loaded from your key.</span>');
+    return;
+  }
+  await withBusy(e.currentTarget, () =>
+    loadDiscoveredModels({ typedKey, provider, autoSelect: true }));
+  renderKeyStatuses();
+});
+$('llmModelSelect').addEventListener('change', () => {
+  store.set(LS.llmModel, $('llmModelSelect').value);
+  store.set(LS.llmModelProvider, currentSettingsProvider());
 });
 $('llmRemoveBtn').addEventListener('click', () => {
   store.set(LS.llmKey, ''); store.set(LS.llmProvider, '');
   store.set(LS.llmModel, ''); store.set(LS.llmCustomModel, '');
+  store.set(LS.llmModelProvider, ''); store.set(LS.llmCustomModelProvider, '');
+  store.set(LS.llmDiscovered, ''); discoveredLlm = null;
   $('llmProviderSelect').value = 'auto';
   $('llmTestResult').innerHTML = '';
+  modelsNote('llmModelsNote', '');
   toast('Your API key was removed from this browser.', 'success');
-  renderKeyStatuses(); refreshModelDropdown();
+  renderKeyStatuses(); refreshModelDropdown(); refreshTtsModelDropdown();
   loadSettings().catch(() => {});
 });
 $('ttsSaveBtn').addEventListener('click', () => {
@@ -457,13 +649,38 @@ $('ttsSaveBtn').addEventListener('click', () => {
   } else if (!store.get(LS.ttsKey)) { toast('Paste a Gemini or OpenAI key first.', 'error'); return; }
   const chosen = $('ttsProviderSelect').value;
   store.set(LS.ttsProvider, chosen === 'auto' ? '' : chosen);
+  store.set(LS.ttsModel, $('ttsModelSelect').value);
+  store.set(LS.ttsModelProvider, $('ttsModelSelect').value ? currentTtsSettingsProvider() : '');
   toast('Voiceover key saved in this browser.', 'success');
   renderKeyStatuses();
+  loadDiscoveredModels({ scope: 'tts', autoSelect: true })
+    .then(() => renderKeyStatuses())
+    .catch(() => {});
 });
 $('ttsRemoveBtn').addEventListener('click', () => {
   store.set(LS.ttsKey, ''); store.set(LS.ttsProvider, '');
+  store.set(LS.ttsModel, ''); store.set(LS.ttsModelProvider, '');
+  store.set(LS.ttsDiscovered, ''); discoveredTts = null;
+  modelsNote('ttsModelsNote', '');
   toast('Voiceover key removed.', 'success');
+  renderKeyStatuses(); refreshTtsModelDropdown();
+});
+$('ttsModelsRefreshBtn').addEventListener('click', async (e) => {
+  const typedKey = $('ttsKeyInput').value.trim();
+  const chosen = $('ttsProviderSelect').value;
+  const provider = chosen !== 'auto' ? chosen : (detectProvider(typedKey) || effectiveTtsProvider());
+  if (!typedKey && !store.get(LS.ttsKey) && !store.get(LS.llmKey) && !serverKeyConfigured) {
+    modelsNote('ttsModelsNote', '<span class="dot off"></span><span>Paste and save a Gemini or OpenAI key first — TTS models are loaded from your key.</span>');
+    return;
+  }
+  await withBusy(e.currentTarget, () =>
+    loadDiscoveredModels({ scope: 'tts', typedKey, provider, autoSelect: true }));
   renderKeyStatuses();
+});
+$('ttsProviderSelect').addEventListener('change', () => refreshTtsModelDropdown());
+$('ttsModelSelect').addEventListener('change', () => {
+  store.set(LS.ttsModel, $('ttsModelSelect').value);
+  store.set(LS.ttsModelProvider, $('ttsModelSelect').value ? currentTtsSettingsProvider() : '');
 });
 function socialSave(label, pairs) {
   let savedAny = false;
