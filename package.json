@@ -10,9 +10,9 @@
   "main": "server.js",
   "name": "fully-automated-ai-video-production-studio",
   "scripts": {
-    "check": "node --check server.js && node --check lib/llm.js && node --check lib/social.js && node --check lib/gemini.js && node --check lib/render.js && node --check lib/templates.js && node --check public/app.js && node --check api/index.js",
+    "check": "node --check server.js && node --check lib/llm.js && node --check lib/social.js && node --check lib/gemini.js && node --check lib/render.js && node --check lib/templates.js && node --check public/app.js && node --check public/browser-render.js && node --check api/index.js",
     "start": "node server.js"
   },
   "type": "commonjs",
-  "version": "2.0.0"
+  "version": "2.1.0"
 }

@@ -345,3 +345,19 @@ footer.main-footer a { color: var(--muted); }
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
   html { scroll-behavior: auto; }
 }
+
+/* ---------- browser render fallback ---------- */
+.render-progress {
+  height: 10px; border-radius: 999px; overflow: hidden;
+  background: rgba(255, 255, 255, 0.10); border: 1px solid var(--border);
+}
+.render-progress > div {
+  height: 100%; width: 0; border-radius: 999px;
+  background: var(--gradient); transition: width 0.25s ease;
+}
+.browser-render-slot { display: flex; justify-content: center; }
+.browser-render-canvas {
+  width: min(320px, 100%); height: auto; border-radius: 14px;
+  border: 1px solid var(--border-strong); box-shadow: var(--shadow);
+  background: #05070f;
+}

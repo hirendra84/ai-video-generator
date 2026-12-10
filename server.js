@@ -26,7 +26,7 @@ const crypto = require('crypto');
 const templates = require('./lib/templates');
 const llm = require('./lib/llm');
 const social = require('./lib/social');
-const { renderProject, FORMATS } = require('./lib/render');
+const { renderProject, FORMATS, ffmpegAvailable } = require('./lib/render');
 
 const ROOT = __dirname;
 // On Vercel (serverless) the app directory is read-only; use /tmp for storage.
@@ -41,6 +41,9 @@ const app = express();
 app.use(express.json({ limit: '2mb' }));
 // Friendly JSON error for malformed bodies instead of Express's HTML page.
 app.use((err, req, res, next) => {
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Upload too large. Browser-rendered videos are capped at 50 MB.', code: 'UPLOAD_TOO_LARGE' });
+  }
   if (err && (err.type === 'entity.parse.failed' || err instanceof SyntaxError)) {
     return res.status(400).json({ error: 'Invalid JSON body. Send a valid JSON object.' });
   }
@@ -146,7 +149,10 @@ function wrap(fn) {
   return async (req, res) => {
     try { await fn(req, res); }
     catch (err) {
-      res.status(err.status || 400).json({ error: scrubSecrets(req, err.message) });
+      res.status(err.status || 400).json({
+        error: scrubSecrets(req, err.message),
+        ...(err.code ? { code: err.code } : {}),
+      });
     }
   };
 }
@@ -261,12 +267,17 @@ app.get('/api/providers', wrap(async (req, res) => {
 
 app.get('/api/health', (req, res) => {
   const cfg = llmConfig(req);
+  const canFfmpeg = ffmpegAvailable();
   res.json({
     ok: true,
     llmConfigured: cfg.configured,
     provider: cfg.provider,
     geminiConfigured: geminiConfigured(req, cfg),
     serverKeyConfigured: llm.serverKeyConfigured(),
+    // Serverless hosts (Vercel) have no FFmpeg: the frontend then renders
+    // the video in the user's browser and uploads the result.
+    ffmpegAvailable: canFfmpeg,
+    renderEngine: canFfmpeg ? 'ffmpeg' : 'browser',
   });
 });
 
@@ -441,7 +452,7 @@ async function doRender(project, overrides = {}) {
     voiceoverPath: project.voiceover?.file,
     outDir: OUTPUT_DIR,
   });
-  project.render = { ...result, format, subtitleStyle, renderedAt: new Date().toISOString() };
+  project.render = { ...result, format, subtitleStyle, engine: 'ffmpeg', renderedAt: new Date().toISOString() };
   project.options.format = format;
   project.options.subtitleStyle = subtitleStyle;
   project.status = 'completed';
@@ -616,6 +627,92 @@ app.post('/api/projects/:id/render', wrap(async (req, res) => {
   res.json(result);
 }));
 
+/**
+ * Browser-rendered video upload. On hosts without FFmpeg (Vercel), the
+ * frontend renders scenes on a canvas with MediaRecorder and posts the
+ * resulting MP4/WebM here as a raw body. Metadata rides in the query
+ * string: ?format=9:16&subtitleStyle=pill&durationSec=42&width=1080&height=1920
+ *
+ * Vercel caps serverless request bodies at ~4.5 MB, so the frontend
+ * uploads in ~3 MB sequential chunks: &chunk=0&chunks=N. Chunks append
+ * to a temp file; the final chunk commits it as the project render.
+ * A single request without chunk params still works (local/Docker).
+ */
+const UPLOAD_TYPES = {
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+  'video/x-matroska': 'mkv',
+};
+app.post('/api/projects/:id/render/upload',
+  express.raw({ type: () => true, limit: '50mb' }),
+  wrap(async (req, res) => {
+    const db = loadDb();
+    const project = getProject(db, req.params.id);
+    const contentType = String(req.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const ext = UPLOAD_TYPES[contentType];
+    if (!ext) {
+      throw badRequest(`Unsupported video type "${contentType || 'none'}". Send video/mp4 or video/webm.`);
+    }
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      throw badRequest('Empty upload — no video data received.');
+    }
+    // Chunked upload assembly (sequential chunks, append in order).
+    const chunkCount = clampInt(req.query.chunks, 1, 64, 1);
+    const chunkIndex = clampInt(req.query.chunk, 0, chunkCount - 1, 0);
+    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+    const tempFile = path.join(OUTPUT_DIR, `.upload-${path.basename(project.id)}.part`);
+    if (chunkCount > 1 || chunkIndex > 0) {
+      if (chunkIndex === 0) fs.writeFileSync(tempFile, req.body);
+      else {
+        if (!fs.existsSync(tempFile)) throw badRequest('Upload chunk out of order — restart the render upload.');
+        fs.appendFileSync(tempFile, req.body);
+      }
+      const receivedBytes = fs.statSync(tempFile).size;
+      if (receivedBytes > 50 * 1024 * 1024) {
+        fs.rmSync(tempFile, { force: true });
+        const err = badRequest('Upload too large. Browser-rendered videos are capped at 50 MB.');
+        err.status = 413; err.code = 'UPLOAD_TOO_LARGE';
+        throw err;
+      }
+      if (chunkIndex < chunkCount - 1) {
+        return res.json({ received: true, chunk: chunkIndex, chunks: chunkCount, receivedBytes });
+      }
+    }
+    const format = FORMATS[req.query.format] ? req.query.format : (project.options.format || '9:16');
+    const subtitleStyle = cleanString(req.query.subtitleStyle, 40) || project.options.subtitleStyle || 'pill';
+    const width = clampInt(req.query.width, 16, 7680, FORMATS[format].width);
+    const height = clampInt(req.query.height, 16, 7680, FORMATS[format].height);
+    const durationSec = Math.round(Math.min(3600, Math.max(0, Number(req.query.durationSec) || 0)) * 10) / 10;
+    const file = path.join(OUTPUT_DIR, `${project.id}.${ext}`);
+    let sizeBytes;
+    if (chunkCount > 1 || chunkIndex > 0) {
+      fs.renameSync(tempFile, file);
+      sizeBytes = fs.statSync(file).size;
+    } else {
+      fs.writeFileSync(file, req.body);
+      sizeBytes = req.body.length;
+    }
+    // Drop a stale render in a different container so Completed Videos
+    // and publishing always point at the newest file.
+    for (const other of Object.values(UPLOAD_TYPES)) {
+      if (other === ext) continue;
+      const stale = path.join(OUTPUT_DIR, `${project.id}.${other}`);
+      if (fs.existsSync(stale)) fs.rmSync(stale, { force: true });
+    }
+    project.render = {
+      file, format, subtitleStyle, width, height, durationSec,
+      engine: 'browser', sizeBytes,
+      renderedAt: new Date().toISOString(),
+    };
+    project.options.format = format;
+    project.options.subtitleStyle = subtitleStyle;
+    project.status = 'completed';
+    project.pipeline.render = { status: 'done', at: project.render.renderedAt, engine: 'browser' };
+    saveDb(db);
+    res.json({ ...project.render, file: undefined, url: `/output/${path.basename(file)}` });
+  }));
+
 // ---------- Completed Videos ----------
 app.get('/api/videos', wrap(async (req, res) => {
   const db = loadDb();
@@ -624,6 +721,7 @@ app.get('/api/videos', wrap(async (req, res) => {
     url: `/output/${path.basename(p.render.file)}`,
     durationSec: p.render.durationSec, format: p.render.format,
     width: p.render.width, height: p.render.height,
+    engine: p.render.engine || 'ffmpeg',
     renderedAt: p.render.renderedAt,
   })).reverse());
 }));
@@ -691,6 +789,7 @@ app.post('/api/projects/:id/pipeline/:stage', wrap(async (req, res) => {
   let status = 'done';
   let result = null;
   let error;
+  let errorCode;
   try {
     if (stage === 'topic') {
       result = await doTopic(project, cfg);
@@ -724,6 +823,7 @@ app.post('/api/projects/:id/pipeline/:stage', wrap(async (req, res) => {
   } catch (err) {
     status = 'error';
     error = scrubSecrets(req, err.message);
+    errorCode = err.code || undefined;
     result = null;
   }
   if (result && typeof result === 'object' && result.aiError) {
@@ -733,6 +833,7 @@ app.post('/api/projects/:id/pipeline/:stage', wrap(async (req, res) => {
     status,
     at: new Date().toISOString(),
     ...(error ? { error } : {}),
+    ...(errorCode ? { code: errorCode } : {}),
     ...(status === 'skipped' && result?.message ? { message: result.message } : {}),
   };
   saveDb(db);
@@ -742,6 +843,7 @@ app.post('/api/projects/:id/pipeline/:stage', wrap(async (req, res) => {
     project: fullProject(project),
     result,
     ...(error ? { error } : {}),
+    ...(errorCode ? { code: errorCode } : {}),
   });
 }));
 

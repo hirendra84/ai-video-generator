@@ -100,8 +100,8 @@ function toast(msg, type = 'info') {
 }
 
 /* ---------------- API ---------------- */
-async function api(path, options = {}) {
-  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+function authHeaders() {
+  const headers = {};
   const set = (name, value) => { if (value) headers[name] = value; };
   set('x-llm-api-key', store.get(LS.llmKey));
   set('x-llm-provider', effectiveLlmProvider());
@@ -113,6 +113,10 @@ async function api(path, options = {}) {
   set('x-instagram-user-id', store.get(LS.igUserId));
   set('x-facebook-token', store.get(LS.fbToken));
   set('x-facebook-page-id', store.get(LS.fbPageId));
+  return headers;
+}
+async function api(path, options = {}) {
+  const headers = { 'Content-Type': 'application/json', ...authHeaders(), ...(options.headers || {}) };
   let res;
   try {
     res = await fetch(path, {
@@ -755,23 +759,141 @@ function renderHTML(r) {
   const wide = r.format === '16:9' ? ' class="wide"' : '';
   return `<div class="item"><strong>Rendered</strong>
     <span class="tag green">${esc(r.format || '')}</span>
-    <span class="meta">${r.width && r.height ? `${r.width}x${r.height} · ` : ''}${r.durationSec ? `${r.durationSec}s` : ''}</span>
+    <span class="meta">${r.width && r.height ? `${r.width}x${r.height} · ` : ''}${r.durationSec ? `${r.durationSec}s` : ''}${r.engine === 'browser' ? ' · rendered in browser' : ''}</span>
     <video controls src="${esc(r.url)}"${wide}></video>
     <div class="row" style="margin:14px 0 0">
-      <a href="${esc(r.url)}" download><button class="primary small">${icon('download')}Download MP4</button></a>
+      <a href="${esc(r.url)}" download><button class="primary small">${icon('download')}Download ${esc(String(r.url).split('.').pop().toUpperCase())}</button></a>
       <button class="small" data-goto="publishing">${icon('rocket')}Publish</button>
     </div></div>`;
 }
+
+/* ---------------- rendering (server FFmpeg, browser fallback) ----------------
+   Serverless hosts such as Vercel have no FFmpeg binary, so the server
+   reports ffmpegAvailable:false in /api/health and structured
+   FFMPEG_MISSING errors. In that case the video is rendered in this
+   browser (canvas + MediaRecorder, see browser-render.js) and uploaded. */
+let serverFfmpegAvailable = null;
+async function checkServerFfmpeg() {
+  if (serverFfmpegAvailable !== null) return serverFfmpegAvailable;
+  try {
+    const health = await api('/api/health');
+    serverFfmpegAvailable = health.ffmpegAvailable !== false;
+  } catch { serverFfmpegAvailable = true; } // unknown: try server, fall back on error
+  return serverFfmpegAvailable;
+}
+function isFfmpegMissing(err) {
+  return Boolean(err && (err.code === 'FFMPEG_MISSING'
+    || (err.data && err.data.code === 'FFMPEG_MISSING')
+    || /ffmpeg not available|FFMPEG_MISSING|spawn ffmpeg ENOENT/i.test(err.message || '')));
+}
+function browserRenderProgressHTML(percent, label) {
+  return `<div class="glass loading" style="flex-direction:column;align-items:stretch;gap:12px">
+    <div style="display:flex;align-items:center;gap:12px"><span class="spinner large"></span>
+    <span>Rendering in your browser… ${esc(label || '')} ${percent}%</span></div>
+    <div class="render-progress"><div style="width:${percent}%"></div></div>
+    <p class="hint" style="margin:0">This host has no server FFmpeg, so your browser is rendering the video. Keep this tab open and visible until it finishes.</p>
+    <div class="browser-render-slot"></div></div>`;
+}
+async function browserRenderAndUpload(projectId, { format, subtitleStyle, container, project } = {}) {
+  if (!window.BrowserRender || !window.BrowserRender.isSupported()) {
+    throw new Error('Server rendering is unavailable on this host and this browser cannot record video. '
+      + 'Try Chrome or Edge, or run the studio with Docker for server rendering.');
+  }
+  const full = project && project.scenes && project.scenes.length
+    ? project
+    : await api(`/api/projects/${projectId}`);
+  const proj = full.project || full;
+  if (!proj.scenes || !proj.scenes.length) throw new Error('Plan scenes first, then render.');
+  let slot = null;
+  const paint = (percent, label) => {
+    if (!container) return;
+    if (!slot || !container.contains(slot)) {
+      container.innerHTML = browserRenderProgressHTML(percent, label);
+      slot = container.querySelector('.browser-render-slot');
+    } else {
+      const bar = container.querySelector('.render-progress > div');
+      if (bar) bar.style.width = `${percent}%`;
+      const text = container.querySelector('.loading span:nth-child(2)');
+      if (text) text.textContent = `Rendering in your browser… ${label || ''} ${percent}%`;
+    }
+  };
+  paint(0, 'preparing scenes…');
+  const rendered = await window.BrowserRender.renderProjectVideo(proj, {
+    format: format || proj.options?.format,
+    subtitleStyle: subtitleStyle || proj.options?.subtitleStyle,
+    container: slot,
+    onProgress: ({ percent, sceneIndex, sceneCount }) =>
+      paint(percent, `scene ${sceneIndex + 1} of ${sceneCount} —`),
+  });
+  paint(100, 'uploading your video…');
+  const params = new URLSearchParams({
+    format: rendered.format,
+    subtitleStyle: subtitleStyle || proj.options?.subtitleStyle || 'pill',
+    durationSec: String(rendered.durationSec),
+    width: String(rendered.width),
+    height: String(rendered.height),
+  });
+  // Upload in ~3 MB sequential chunks: serverless hosts (Vercel) cap
+  // request bodies at ~4.5 MB, far below a full rendered video.
+  const CHUNK_BYTES = 3 * 1024 * 1024;
+  const chunkCount = Math.max(1, Math.ceil(rendered.blob.size / CHUNK_BYTES));
+  let data = {};
+  for (let chunk = 0; chunk < chunkCount; chunk++) {
+    const part = rendered.blob.slice(chunk * CHUNK_BYTES, (chunk + 1) * CHUNK_BYTES);
+    const chunkParams = new URLSearchParams(params);
+    chunkParams.set('chunk', String(chunk));
+    chunkParams.set('chunks', String(chunkCount));
+    let res;
+    try {
+      res = await fetch(`/api/projects/${projectId}/render/upload?${chunkParams}`, {
+        method: 'POST',
+        headers: { ...authHeaders(), 'Content-Type': rendered.blob.type || rendered.mimeType },
+        body: part,
+      });
+    } catch {
+      throw new Error('Upload of the browser-rendered video failed — network error. Your render was not saved; try again.');
+    }
+    data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Upload failed (${res.status})`);
+    if (chunkCount > 1) {
+      paint(100, `uploading your video… part ${chunk + 1} of ${chunkCount}`);
+    }
+  }
+  return data;
+}
+/**
+ * Render via the server when FFmpeg exists; otherwise (or on an
+ * FFMPEG_MISSING error) render in the browser and upload the result.
+ * opts: { format, subtitleStyle, container, forceBrowser, project,
+ *         serverRender: async () => renderObject }
+ */
+async function renderVideoSmart(projectId, opts = {}) {
+  const { format, subtitleStyle, container } = opts;
+  if (!opts.forceBrowser && await checkServerFfmpeg()) {
+    try {
+      if (opts.serverRender) return await opts.serverRender();
+      return await api(`/api/projects/${projectId}/render`, {
+        method: 'POST', body: { format, subtitleStyle },
+      });
+    } catch (err) {
+      if (!isFfmpegMissing(err)) throw err;
+      serverFfmpegAvailable = false;
+    }
+  }
+  return browserRenderAndUpload(projectId, { format, subtitleStyle, container, project: opts.project });
+}
+
 $('renderBtn').addEventListener('click', async (e) => {
   if (!needProject()) return;
-  $('renderOut').innerHTML = loadingHTML('Rendering MP4 — scene cards, subtitles and voiceover…');
+  $('renderOut').innerHTML = loadingHTML('Rendering — scene cards, subtitles and voiceover…');
   try {
-    const data = await withBusy(e.currentTarget, () => api(`/api/projects/${currentProjectId}/render`, {
-      method: 'POST',
-      body: { format: $('formatSelect').value, subtitleStyle: $('editorSubtitleStyle').value },
+    const data = await withBusy(e.currentTarget, () => renderVideoSmart(currentProjectId, {
+      format: $('formatSelect').value,
+      subtitleStyle: $('editorSubtitleStyle').value,
+      container: $('renderOut'),
     }));
     $('renderOut').innerHTML = renderHTML(renderOf(data));
-    toast('Video rendered.', 'success');
+    toast(data && data.engine === 'browser' ? 'Video rendered in your browser.' : 'Video rendered.', 'success');
   } catch (err) { $('renderOut').innerHTML = errorHTML(err.message); }
 });
 
@@ -788,7 +910,7 @@ async function loadVideos() {
         <div class="meta">${v.width && v.height ? `${v.width}x${v.height} · ` : ''}${v.durationSec ? `${v.durationSec}s · ` : ''}${esc(v.format || '')}${v.renderedAt ? ` · ${new Date(v.renderedAt).toLocaleString()}` : ''}</div>
         <video controls src="${esc(v.url)}"${v.format === '16:9' ? ' class="wide"' : ''}></video>
         <div class="row" style="margin:14px 0 0">
-          <a href="${esc(v.url)}" download><button class="primary small">${icon('download')}Download MP4</button></a>
+          <a href="${esc(v.url)}" download><button class="primary small">${icon('download')}Download ${esc(String(v.url).split('.').pop().toUpperCase())}</button></a>
         </div></div>`).join('')
     : emptyHTML('film-reel', 'No rendered videos yet. Quick Generate builds one end to end.', 'Quick Generate', 'quick');
 }
@@ -1054,6 +1176,68 @@ $('qStartBtn').addEventListener('click', async (e) => {
   } catch (err) { toast(err.message, 'error'); }
 });
 
+
+/**
+ * Quick Generate render stage. Uses the server pipeline when FFmpeg is
+ * available; on serverless hosts (no FFmpeg) it renders in the browser
+ * automatically instead of dead-ending at Retry/Skip.
+ * Returns pipeline-shaped data, or null when the run was superseded or
+ * an error panel was already shown.
+ */
+async function runRenderStage(index, runId) {
+  const stage = Q_STAGES[index];
+  const browserFallback = async (projectHint) => {
+    $('qStagePanel').innerHTML = `<div class="glass review-card">
+      <div class="review-head">${icon(stage.icon)}<h2>${stage.label}</h2><span class="tag">Stage ${index + 1} of ${Q_STAGES.length}</span></div>
+      <div id="qBrowserRender"></div></div>`;
+    const render = await browserRenderAndUpload(q.projectId, {
+      format: qFormat,
+      subtitleStyle: $('qSubtitleStyle').value,
+      container: $('qBrowserRender'),
+      project: projectHint,
+    });
+    const fresh = await api(`/api/projects/${q.projectId}`).catch(() => null);
+    return { stage: 'render', status: 'done', result: render, project: (fresh && (fresh.project || fresh)) || q.project };
+  };
+  try {
+    if (!(await checkServerFfmpeg())) {
+      // Proactive path: no server FFmpeg on this host. Make sure scenes
+      // exist (user may have skipped the scenes stage), then render here.
+      let proj = q.project;
+      if (!proj || !proj.scenes || !proj.scenes.length) {
+        const fetched = await api(`/api/projects/${q.projectId}`).catch(() => null);
+        proj = (fetched && (fetched.project || fetched)) || proj;
+      }
+      if (!proj || !proj.scenes || !proj.scenes.length) {
+        const scenesData = await api(`/api/projects/${q.projectId}/pipeline/scenes`, { method: 'POST', body: {} });
+        if (scenesData && scenesData.project) { mergeQProject(scenesData.project); proj = q.project; }
+      }
+      if (!q || q.runId !== runId) return null;
+      return await browserFallback(proj);
+    }
+    const data = await api(`/api/projects/${q.projectId}/pipeline/render`, { method: 'POST', body: {} });
+    if (data && data.status === 'error'
+      && (data.code === 'FFMPEG_MISSING' || /ffmpeg not available|spawn ffmpeg ENOENT/i.test(data.error || ''))) {
+      serverFfmpegAvailable = false;
+      if (!q || q.runId !== runId) return null;
+      return await browserFallback(data.project || q.project);
+    }
+    return data;
+  } catch (err) {
+    if (!q || q.runId !== runId) return null;
+    if (isFfmpegMissing(err)) {
+      serverFfmpegAvailable = false;
+      try { return await browserFallback(q.project); } catch (fallbackErr) {
+        if (!q || q.runId !== runId) return null;
+        showStageError(index, fallbackErr.message);
+        return null;
+      }
+    }
+    showStageError(index, err.message);
+    return null;
+  }
+}
+
 async function runStage(index) {
   const stage = Q_STAGES[index];
   const runId = q.runId;
@@ -1066,10 +1250,15 @@ async function runStage(index) {
   </div>`;
   let data;
   try {
-    data = await api(`/api/projects/${q.projectId}/pipeline/${stage.id}`, {
-      method: 'POST',
-      body: stage.id === 'voiceover' ? { voice: $('qVoice').value } : {},
-    });
+    if (stage.id === 'render') {
+      data = await runRenderStage(index, runId);
+      if (!data) return; // superseded run or error already shown
+    } else {
+      data = await api(`/api/projects/${q.projectId}/pipeline/${stage.id}`, {
+        method: 'POST',
+        body: stage.id === 'voiceover' ? { voice: $('qVoice').value } : {},
+      });
+    }
   } catch (err) {
     if (!q || q.runId !== runId) return;
     if (err.data && (err.data.status || err.data.project)) data = err.data;
@@ -1245,7 +1434,7 @@ function showFinal() {
         ${q.videoUrl
           ? `<video controls src="${esc(q.videoUrl)}"></video>
              <div class="row" style="margin:16px 0 0">
-               <a href="${esc(q.videoUrl)}" download><button class="primary">${icon('download')}Download MP4</button></a>
+               <a href="${esc(q.videoUrl)}" download><button class="primary">${icon('download')}Download ${esc(String(q.videoUrl).split('.').pop().toUpperCase())}</button></a>
              </div>`
           : emptyHTML('film-reel', 'No rendered video in this run (render stage skipped or failed). Open the Editor to render manually.', 'Video Editor', 'editor')}
         <div class="row" style="margin-top:16px">

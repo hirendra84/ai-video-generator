@@ -150,8 +150,13 @@ npm start
 ### Vercel
 
 Import the GitHub repository in Vercel (framework preset: Other/Express).
-The UI, AI generation and publishing APIs run serverlessly; rendering and
-project storage use temporary storage there, so a Docker host (Render,
+The UI, AI generation and publishing APIs run serverlessly. Vercel has no
+FFmpeg binary, so rendering automatically falls back to the user's
+browser: scenes are drawn on a canvas with the voiceover mixed in and
+captured with MediaRecorder (MP4 where supported, WebM otherwise), then
+uploaded to the server — Quick Generate and the Video Editor both do this
+without any extra clicks, just keep the tab open while it records.
+Project storage is temporary on Vercel, so a Docker host (Render,
 Railway, Fly.io, your own server) is recommended for permanent renders.
 
 ## Environment variables
@@ -173,7 +178,7 @@ configuration at all.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/health` | Status + whether an LLM key is configured (boolean only) |
+| `GET /api/health` | Status, LLM key configured (boolean only), `ffmpegAvailable` + `renderEngine` |
 | `GET /api/providers` | Supported LLM providers/models |
 | `GET /api/dashboard` | Stats + recent projects |
 | `GET /api/topics?theme=&ai=1` | Topic ideas (templates or AI) |
@@ -184,7 +189,8 @@ configuration at all.
 | `POST /api/projects/:id/generation/approve` + `/generation` | Approval gate + keyframe prompt queue |
 | `POST /api/projects/:id/voiceover` | Generate voiceover (Gemini/OpenAI TTS) |
 | `PUT /api/projects/:id/subtitles` | Edit subtitles |
-| `POST /api/projects/:id/render` | Render MP4 |
+| `POST /api/projects/:id/render` | Server FFmpeg render (structured `FFMPEG_MISSING` error when unavailable) |
+| `POST /api/projects/:id/render/upload?format=&durationSec=&width=&height=` | Upload a browser-rendered MP4/WebM (raw body, max 50 MB) |
 | `GET /api/videos` | Completed videos |
 | `POST/PUT /api/projects/:id/seo` | Generate / save platform SEO |
 | `POST /api/projects/:id/publishing` + `/publishing/approve` | Manual posting packages + approval |
@@ -193,7 +199,9 @@ configuration at all.
 
 ## Honest limitations
 
-- **Video generation** is a narrated, subtitled FFmpeg scene-card render
+- **Video generation** is a narrated, subtitled scene-card render
+  (FFmpeg on the server where available, in-browser canvas recording on
+  serverless hosts such as Vercel)
   plus scene keyframe prompts for AI image/video tools — there is no
   public API for hosted AI video models in a standalone app, so the
   built-in export is not AI-generated motion footage.
