@@ -35,3 +35,7 @@ a { color: #ffc65c; }
 #toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: #10294f; border: 1px solid #f5a623; color: #fff; padding: 12px 20px; border-radius: 10px; display: none; max-width: 90vw; z-index: 10; }
 pre { white-space: pre-wrap; word-break: break-word; background: #081630; padding: 12px; border-radius: 8px; }
 @media (max-width: 760px) { .layout { flex-direction: column; } .sidebar { width: 100%; } nav { flex-direction: row; flex-wrap: wrap; } }
+input[type="password"] { background: #0e2750; color: #eef3fb; border: 1px solid #2b579e; border-radius: 8px; padding: 9px 10px; font-size: 14px; }
+.key-status { text-align: left; background: #0e2750; border: 1px solid #2b579e; font-size: 13px; }
+.byok-card { margin-bottom: 16px; }
+.byok-card .meta { color: #9db6dd; font-size: 13px; }

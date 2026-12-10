@@ -3,6 +3,27 @@
 const $ = (id) => document.getElementById(id);
 let currentProjectId = '';
 
+// ----- Bring Your Own Key (BYOK) -----
+// The user's Gemini key lives ONLY in this browser's localStorage and is
+// sent per-request in the x-gemini-api-key header. The server uses it for
+// that request only and never stores it.
+const BYOK_STORAGE_KEY = 'ai-video-studio.gemini-api-key';
+function getUserKey() {
+  try { return localStorage.getItem(BYOK_STORAGE_KEY) || ''; } catch { return ''; }
+}
+function setUserKey(key) {
+  try {
+    if (key) localStorage.setItem(BYOK_STORAGE_KEY, key);
+    else localStorage.removeItem(BYOK_STORAGE_KEY);
+  } catch { /* storage unavailable — key simply won't persist */ }
+  updateKeyIndicator();
+}
+function updateKeyIndicator() {
+  const el = $('keyStatusText');
+  if (!el) return;
+  el.textContent = getUserKey() ? 'Your API key saved ✓' : 'No API key — add yours';
+}
+
 function toast(msg) {
   const t = $('toast');
   t.textContent = msg;
@@ -11,9 +32,12 @@ function toast(msg) {
 }
 
 async function api(path, options = {}) {
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  const userKey = getUserKey();
+  if (userKey) headers['x-gemini-api-key'] = userKey;
   const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
     ...options,
+    headers,
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
@@ -77,7 +101,7 @@ async function loadDashboard() {
   $('dashCards').innerHTML = `
     <div class="card"><div class="big">${d.totalProjects}</div><div class="label">Total projects</div></div>
     <div class="card"><div class="big">${d.completedVideos}</div><div class="label">Completed videos</div></div>
-    <div class="card"><div class="big">${d.geminiConfigured ? 'ON' : 'OFF'}</div><div class="label">Gemini AI + voiceover</div></div>
+    <div class="card"><div class="big">${d.geminiConfigured ? 'ON' : 'OFF'}</div><div class="label">Gemini AI + voiceover${getUserKey() ? ' (your key)' : ''}</div></div>
     <div class="card"><div class="big">${Object.keys(d.byStatus).length}</div><div class="label">Pipeline stages active</div></div>`;
   $('recentProjects').innerHTML = d.recent.length
     ? d.recent.map((p) => `<div class="item"><strong>${esc(p.topic)}</strong>
@@ -244,18 +268,50 @@ $('genPublishBtn').addEventListener('click', async () => {
 });
 
 // ----- 10. Settings -----
+function renderByokStatus(serverKeyConfigured) {
+  const hasUserKey = Boolean(getUserKey());
+  $('byokStatus').innerHTML = hasUserKey
+    ? '✅ <strong>Your key is saved in this browser</strong> — AI topics, scripts and voiceovers will use it.'
+    : (serverKeyConfigured
+      ? 'ℹ️ No personal key saved — generation will use the server-configured key. Add your own above to use your quota instead.'
+      : '❌ No key saved — offline template mode (AI topics/scripts and voiceover disabled). Add your free key above to enable everything.');
+  $('byokKeyInput').value = '';
+  $('byokKeyInput').placeholder = hasUserKey ? 'Key saved in this browser (paste a new one to replace)' : 'Paste your Gemini API key';
+  updateKeyIndicator();
+}
+
 async function loadSettings() {
   const s = await api('/api/settings');
+  renderByokStatus(s.serverKeyConfigured);
   $('settingsOut').innerHTML = `<div class="item">
-    Gemini API key: <strong>${s.geminiConfigured ? '✅ configured on server' : '❌ not set (offline template mode)'}</strong>
-    <div class="meta">The key is read from the server environment only and is never shown here.
-    TTS model: ${esc(s.ttsModel)} · Text model: ${esc(s.textModel)}</div></div>`;
+    Gemini AI: <strong>${s.geminiConfigured ? '✅ ON' : '❌ OFF (offline template mode)'}</strong>
+    <div class="meta">${getUserKey() ? 'Using your own key from this browser.' : (s.serverKeyConfigured ? 'Using the server-configured key.' : 'Add your own key above to turn AI on.')}
+    Keys are never shown here. TTS model: ${esc(s.ttsModel)} · Text model: ${esc(s.textModel)}</div></div>`;
   $('setLanguage').value = s.language;
   $('setFormat').value = s.format;
   $('setVoice').value = s.voice;
   $('setGenApproval').checked = s.requireGenerationApproval;
   $('setPubApproval').checked = s.requirePublishingApproval;
 }
+$('byokSaveBtn').addEventListener('click', async () => {
+  const key = $('byokKeyInput').value.trim();
+  if (!key) { toast('Paste your Gemini API key first.'); return; }
+  if (key.length < 20 || /\s/.test(key)) { toast('That does not look like a valid API key.'); return; }
+  setUserKey(key);
+  toast('Your API key is saved in this browser. AI generation is ON.');
+  loadSettings().catch((e) => toast(e.message));
+  loadDashboard().catch(() => {});
+});
+$('byokRemoveBtn').addEventListener('click', async () => {
+  setUserKey('');
+  toast('Your API key was removed from this browser.');
+  loadSettings().catch((e) => toast(e.message));
+  loadDashboard().catch(() => {});
+});
+$('keyStatusBtn').addEventListener('click', () => {
+  document.querySelector('#nav button[data-section="settings"]').click();
+});
+
 $('saveSettingsBtn').addEventListener('click', async () => {
   try {
     await api('/api/settings', {
@@ -274,6 +330,7 @@ $('saveSettingsBtn').addEventListener('click', async () => {
 
 // ----- init -----
 (async () => {
+  updateKeyIndicator();
   try {
     const data = await api('/api/topics');
     $('themeSelect').innerHTML = '<option value="">All themes</option>' +

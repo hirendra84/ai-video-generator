@@ -91,6 +91,36 @@ npm start
 Open http://localhost:3000 — the studio runs fully offline in template
 mode; add a Gemini key (below) to enable AI ideas/scripts and voiceover.
 
+## Bring Your Own Key (BYOK)
+
+Every user can generate everything — AI topic ideas, scripts and
+voiceovers — with **their own** Gemini API key, all in one place:
+
+1. Get a free key from [Google AI Studio](https://aistudio.google.com/apikey).
+2. Open the studio → **Settings → Your Gemini API Key**, paste the key,
+   and click **Save key**. The sidebar indicator confirms it is saved.
+3. Generate as normal — AI topics, scripting and voiceover now run on
+   your key and your quota.
+
+**Privacy model**
+
+- Your key is stored **only in your browser** (`localStorage`) — never in
+  this repository, never in the server database.
+- It is sent only with your own generation requests (the
+  `x-gemini-api-key` header); the server uses it for that single request
+  and does not log, store, or return it.
+- Other visitors never see or use your key; each user brings their own.
+- **Remove key** in Settings deletes it from your browser instantly.
+
+**Quota notes:** the free tier is generous for text (topics/scripts) but
+TTS voiceover is capped at roughly 10 requests/day per key. The studio
+chunks narration into ~3 requests per video, so one free key covers about
+3 voiced videos a day.
+
+A server-side `GEMINI_API_KEY` (below) remains as an **optional fallback**
+for self-hosters who want a shared default key; a user's own key always
+takes priority over it.
+
 ## Environment variables
 
 Set these in your shell or your hosting provider's environment settings.
@@ -99,15 +129,16 @@ commit a real key to git.**
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `GEMINI_API_KEY` | No | Google AI Studio key enabling Gemini topic ideas, script enhancement and TTS voiceover. Get one at https://aistudio.google.com. Without it, the studio runs in offline template mode (voiceover generation disabled). |
+| `GEMINI_API_KEY` | No | Optional **server fallback** key for Gemini topic ideas, script enhancement and TTS voiceover. Not required — users can bring their own key in Settings (see BYOK above), and a user's key takes priority. With neither, the studio runs in offline template mode (voiceover generation disabled). |
 | `PORT` | No | Port to listen on (default `3000`). |
 | `GEMINI_TEXT_MODEL` | No | Override the text model (default `gemini-2.5-flash`). |
 | `GEMINI_TTS_MODEL` | No | Override the TTS model (default `gemini-2.5-flash-preview-tts`). |
 | `FONT_FILE` | No | Path to a TTF font for scene cards/subtitles (defaults to DejaVu Sans Bold when present). |
 
-The key is read from the environment only: it is never stored in the
-database, never logged, and never sent to the browser (Settings shows
-configured/not-configured status only).
+Keys are never stored in the database, never logged, and never sent to
+the browser (Settings shows configured/not-configured status only). A
+user's BYOK key exists only in their browser and in the single request
+that uses it.
 
 ## API overview
 

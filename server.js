@@ -7,8 +7,11 @@
  * Completed Videos (FFmpeg render) -> Publishing packages (approval-gated).
  *
  * Storage: JSON file under data/. Renders + voiceovers under output/.
- * Secrets: GEMINI_API_KEY is read from the environment only — never stored,
- * never returned to the browser (Settings shows status only).
+ * Secrets: Bring Your Own Key — a user may save their own Gemini key in
+ * their browser; it arrives per-request in the `x-gemini-api-key` header
+ * and is used only for that request. The optional server fallback is
+ * process.env.GEMINI_API_KEY. Keys are never logged, never stored on the
+ * server, and never returned to the browser (status booleans only).
  */
 const express = require('express');
 const fs = require('fs');
@@ -57,6 +60,21 @@ function getProject(db, id) {
   if (!p) { const e = new Error('Project not found'); e.status = 404; throw e; }
   return p;
 }
+// ---------- Bring Your Own Key (BYOK) ----------
+// The user's own Gemini key arrives per-request from their browser.
+// Basic shape check only, to reject garbage. The value is never logged,
+// stored, or echoed back — it is used solely for this request's Gemini call.
+function userKey(req) {
+  const raw = req.get('x-gemini-api-key');
+  if (!raw || typeof raw !== 'string') return '';
+  const key = raw.trim();
+  if (key.length < 20 || key.length > 200 || /\s/.test(key)) return '';
+  return key;
+}
+function geminiConfigured(req) {
+  return gemini.hasKey(userKey(req));
+}
+
 function wrap(fn) {
   return async (req, res) => {
     try { await fn(req, res); }
@@ -73,7 +91,7 @@ app.get('/api/dashboard', wrap(async (req, res) => {
     totalProjects: db.projects.length,
     byStatus,
     completedVideos: db.projects.filter((p) => p.render).length,
-    geminiConfigured: gemini.hasKey(),
+    geminiConfigured: geminiConfigured(req),
     recent: db.projects.slice(-6).reverse().map(publicProject),
   });
 }));
@@ -132,14 +150,14 @@ app.delete('/api/projects/:id', wrap(async (req, res) => {
 // ---------- 2. Discover Topics ----------
 app.get('/api/topics', wrap(async (req, res) => {
   const theme = req.query.theme || '';
-  if (gemini.hasKey() && req.query.ai === '1') {
+  if (geminiConfigured(req) && req.query.ai === '1') {
     try {
-      return res.json({ themes: Object.keys(templates.THEMES), ideas: await gemini.aiTopicIdeas(theme) });
+      return res.json({ themes: Object.keys(templates.THEMES), ideas: await gemini.aiTopicIdeas(theme, userKey(req)) });
     } catch (err) {
       return res.json({ themes: Object.keys(templates.THEMES), ideas: templates.topicIdeas(theme), aiError: err.message });
     }
   }
-  res.json({ themes: Object.keys(templates.THEMES), ideas: templates.topicIdeas(theme), geminiConfigured: gemini.hasKey() });
+  res.json({ themes: Object.keys(templates.THEMES), ideas: templates.topicIdeas(theme), geminiConfigured: geminiConfigured(req) });
 }));
 
 // ---------- 3. Script Generator ----------
@@ -149,9 +167,10 @@ app.post('/api/projects/:id/script', wrap(async (req, res) => {
   const opts = {
     topic: project.topic, language: project.language,
     mode: project.mode, durationSec: project.durationSec,
+    apiKey: userKey(req),
   };
   let script;
-  if (gemini.hasKey() && req.body?.ai !== false) {
+  if (geminiConfigured(req) && req.body?.ai !== false) {
     try { script = await gemini.aiScript(opts); }
     catch { script = { ...templates.generateScript(opts), source: 'template-fallback' }; }
   } else {
@@ -237,6 +256,7 @@ app.post('/api/projects/:id/voiceover', wrap(async (req, res) => {
   const voice = req.body?.voice || db.settings.voice || 'Orus';
   const result = await gemini.generateVoiceover({
     sections: project.script.sections, voice, language: project.language,
+    apiKey: userKey(req),
   });
   const file = path.join(OUTPUT_DIR, `${project.id}-voice.wav`);
   fs.writeFileSync(file, result.wav);
@@ -315,7 +335,8 @@ app.get('/api/settings', wrap(async (req, res) => {
   const db = loadDb();
   res.json({
     ...db.settings,
-    geminiConfigured: gemini.hasKey(), // status only — the key itself is never exposed
+    geminiConfigured: geminiConfigured(req), // status only — a key itself is never exposed
+    serverKeyConfigured: gemini.hasKey(),
     ttsModel: gemini.TTS_MODEL,
     textModel: gemini.TEXT_MODEL,
   });
@@ -331,14 +352,14 @@ app.put('/api/settings', wrap(async (req, res) => {
   res.json(db.settings);
 }));
 
-app.get('/api/health', (req, res) => res.json({ ok: true, geminiConfigured: gemini.hasKey() }));
+app.get('/api/health', (req, res) => res.json({ ok: true, geminiConfigured: geminiConfigured(req) }));
 
 const PORT = process.env.PORT || 3000;
 if (require.main === module) app.listen(PORT, () => {
   console.log(`Fully Automated AI Video Production Studio running at http://localhost:${PORT}`);
   console.log(gemini.hasKey()
-    ? 'Gemini: configured (AI ideas/scripts + TTS voiceover enabled)'
-    : 'Gemini: not configured — offline template mode (set GEMINI_API_KEY to enable AI + voiceover)');
+    ? 'Gemini: server fallback key configured (users may also bring their own key in Settings)'
+    : 'Gemini: no server key — users can bring their own key in Settings; otherwise offline template mode');
 });
 
 module.exports = app;

@@ -22,6 +22,7 @@
       <button data-section="publishing">🚀 Publishing</button>
       <button data-section="settings">⚙️ Settings</button>
     </nav>
+    <button id="keyStatusBtn" class="key-status" title="Bring your own Gemini API key">🔑 <span id="keyStatusText">No API key — add yours</span></button>
     <div class="project-picker">
       <label>Current project</label>
       <select id="projectSelect"><option value="">— none —</option></select>
@@ -39,7 +40,7 @@
 
     <section id="section-topics" class="panel">
       <h1>Discover Topics</h1>
-      <p class="hint">Pick a theme, or generate AI ideas when a Gemini key is configured. Click an idea to start a project.</p>
+      <p class="hint">Pick a theme, or generate AI ideas with your own Gemini key (add it in Settings). Click an idea to start a project.</p>
       <div class="row">
         <select id="themeSelect"></select>
         <button id="loadTopicsBtn">Load ideas</button>
@@ -122,6 +123,21 @@
 
     <section id="section-settings" class="panel">
       <h1>Settings</h1>
+      <div class="item byok-card">
+        <h2 style="margin-top:0">🔑 Your Gemini API Key (Bring Your Own Key)</h2>
+        <p class="hint">Generate AI topics, scripts and voiceovers with <strong>your own</strong> free Gemini key —
+        everything in one place. Get a free key from
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.</p>
+        <div class="row">
+          <input id="byokKeyInput" type="password" placeholder="Paste your Gemini API key" autocomplete="off" style="flex:1;min-width:240px">
+          <button id="byokSaveBtn" class="primary">Save key</button>
+          <button id="byokRemoveBtn">Remove key</button>
+        </div>
+        <div id="byokStatus" class="meta"></div>
+        <p class="hint" style="margin:10px 0 0">🔒 Privacy: your key is stored <strong>only in this browser</strong> (localStorage)
+        and sent only with your own generation requests. It is never saved on the server, never logged,
+        and never shared with other users. Remove it any time with the button above.</p>
+      </div>
       <div id="settingsOut"></div>
       <div class="row">
         <label>Default language
