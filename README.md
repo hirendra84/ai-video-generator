@@ -37,6 +37,15 @@ quota. No key? The studio still works offline in template mode.
   your own access tokens (browser-only storage) and push finished videos
   straight from the studio, behind a human approval confirmation. A
   manual-posting package remains as fallback.
+- **Character animation, not template cards** — every scene is directed
+  (character, expression, action, background, prop, camera) by the AI
+  script stage and rendered with animated bean-head characters: the
+  bundled **ToonKit** Python engine (cel-shaded 3D world, pop captions,
+  music + SFX) on Docker/local hosts, and a matching browser character
+  renderer on serverless hosts such as Vercel. Seeded variation means
+  different topics get different casts, colours, places and props.
+- **Optional AI scene images** — generate a background image per scene
+  with your own Gemini/OpenAI key (toggle, off by default to save quota).
 - **Premium UI** — dark, subtle, icon-based interface (Icons8) with a
   homepage, Quick Generate page and a visual step-by-step Guide.
 
@@ -134,6 +143,32 @@ The in-app Guide walks through obtaining each token. If you don't want to
 deal with app review, the manual package (MP4 + title/caption/hashtags)
 is always available.
 
+## Character animation and render engines
+
+Every scene carries **direction** written during script/scene generation:
+`character` (hero, friend, officer, woman, kid, elder, merchant,
+scientist), `expression`, `action` (walk, point, jump, shrug, celebrate,
+think, run, sit, wave, talk, phone, hold), `background` (city, station,
+office, home, market, village, studio, nature, night), `prop` (phone,
+money, cobra, train, laptop, chart, coin, bag, book) and `camera`
+(static, zoom, pan, orbit). Edit any of it in the Scene Planner
+dropdowns before rendering. Template (offline) mode assigns varied
+direction automatically, seeded by topic so videos do not all look alike.
+
+Render engine (Quick Generate + Video Editor):
+
+| Engine | What happens |
+|---|---|
+| **Auto** (recommended) | ToonKit character engine where the host supports it (Docker/local: Python + cairo + FFmpeg); otherwise animated characters rendered in your browser. |
+| **Toon characters** | Always character animation — server ToonKit when available, browser characters otherwise. |
+| **Template cards** | The original text-card slideshow look. |
+
+**AI scene images** (optional toggle, off by default): when your key
+supports image generation (Gemini image models / OpenAI images), the
+studio generates one background image per scene and uses it behind the
+characters. It spends image-generation quota per scene, so it is opt-in;
+failures fall back to drawn backgrounds. Keys are never stored.
+
 ## Architecture
 
 ```
@@ -143,10 +178,15 @@ fully-automated-ai-video-studio/
 │   ├── llm.js         Multi-provider LLM layer + TTS (Gemini/OpenAI)
 │   ├── social.js      YouTube / Instagram / Facebook publishing APIs
 │   ├── templates.js   Offline topics/scripts/scenes/SEO (+ fitness)
-│   └── render.js      FFmpeg scene-card renderer (MP4, H.264+AAC)
+│   ├── direction.js   Scene direction enums + seeded variation
+│   ├── toon-render.js ToonKit character engine driver (Python)
+│   └── render.js      FFmpeg template-card renderer (MP4, H.264+AAC)
+├── toonkit/           Bundled ToonKit engine (MIT, by TechCM): Python
+│                      character renderer, fonts + SFX assets, licence
 ├── public/            Premium vanilla-JS frontend (no build step)
 │   ├── index.html     Home, Quick Generate, Guide + 10 studio sections
 │   ├── app.js
+│   ├── browser-render.js  Browser character renderer (canvas)
 │   └── style.css
 ├── api/index.js       Vercel serverless entry point
 ├── vercel.json        Vercel routing config
@@ -169,7 +209,10 @@ Open http://localhost:3000 — add your LLM key in Settings and generate.
 
 ### Local
 
-Requirements: Node.js 20+ and FFmpeg on your PATH.
+Requirements: Node.js 20+ and FFmpeg on your PATH. For the ToonKit
+character engine also Python 3 with pycairo + numpy
+(`pip install pycairo numpy`); without it, rendering falls back to
+animated characters in the browser. The Docker image includes all of it.
 
 ```bash
 npm install
@@ -220,7 +263,8 @@ configuration at all.
 | `POST /api/projects/:id/generation/approve` + `/generation` | Approval gate + keyframe prompt queue |
 | `POST /api/projects/:id/voiceover` | Generate voiceover (Gemini/OpenAI TTS) |
 | `PUT /api/projects/:id/subtitles` | Edit subtitles |
-| `POST /api/projects/:id/render` | Server FFmpeg render (structured `FFMPEG_MISSING` error when unavailable) |
+| `POST /api/projects/:id/render` | Render with `renderEngine: auto/toon/template` (structured `TOON_UNAVAILABLE` / `FFMPEG_MISSING` errors drive browser character fallback) |
+| `POST /api/projects/:id/scene-images` | Generate AI background image per scene with the BYOK key (opt-in) |
 | `POST /api/projects/:id/render/upload?format=&durationSec=&width=&height=` | Upload a browser-rendered MP4/WebM (raw body, max 50 MB) |
 | `GET /api/videos` | Completed videos |
 | `POST/PUT /api/projects/:id/seo` | Generate / save platform SEO |
@@ -230,12 +274,13 @@ configuration at all.
 
 ## Honest limitations
 
-- **Video generation** is a narrated, subtitled scene-card render
-  (FFmpeg on the server where available, in-browser canvas recording on
-  serverless hosts such as Vercel)
-  plus scene keyframe prompts for AI image/video tools — there is no
-  public API for hosted AI video models in a standalone app, so the
-  built-in export is not AI-generated motion footage.
+- **Video generation** is code-based character animation (ToonKit Python
+  engine on Docker/local, matching browser character renderer on
+  serverless hosts such as Vercel) plus scene keyframe prompts for AI
+  image/video tools — there is no public API for hosted AI video models
+  in a standalone app, so the built-in export is animated characters,
+  not AI-generated motion footage. Browser rendering is real-time: keep
+  the tab open while it records.
 - **Social APIs have gatekeepers**: Meta app review and YouTube OAuth
   consent are platform requirements no tool can bypass. The Guide explains
   them; manual posting always works.
@@ -251,7 +296,9 @@ Built by [Hirendra Kumar Chaurasiya](https://hirendra.dev) for the
 [@indieexplainer](https://www.instagram.com/indieexplainer) Hindi explainer
 channel. Script format inspired by story-first short-form patterns
 popularised by Ricks Clips. Icons by [Icons8](https://icons8.com).
-Powered by Node.js, Express and FFmpeg.
+Character engine: **ToonKit / Toon Shorts by TechCM** (MIT licence,
+bundled under `toonkit/` with its licence and credits intact).
+Powered by Node.js, Express, Python and FFmpeg.
 
 ## Licence
 

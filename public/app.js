@@ -924,12 +924,30 @@ function scenesOf(data) {
   if (data && data.project && Array.isArray(data.project.scenes)) return data.project.scenes;
   return [];
 }
+const DIRECTION_OPTIONS = {
+  character: ['hero', 'friend', 'officer', 'woman', 'kid', 'elder', 'merchant', 'scientist'],
+  expression: ['happy', 'shocked', 'thinking', 'angry', 'sad', 'confident', 'neutral', 'scared', 'excited'],
+  action: ['walk', 'point', 'jump', 'shrug', 'celebrate', 'think', 'run', 'sit', 'wave', 'talk', 'phone', 'hold'],
+  background: ['city', 'station', 'office', 'home', 'market', 'village', 'studio', 'nature', 'night'],
+  prop: ['none', 'phone', 'money', 'cobra', 'train', 'laptop', 'chart', 'coin', 'bag', 'book'],
+  camera: ['static', 'zoom-in', 'zoom-out', 'pan-left', 'pan-right', 'orbit'],
+};
+function directionSelectHTML(prefix, field, value, idx, readonly) {
+  const options = DIRECTION_OPTIONS[field];
+  const current = options.includes(value) ? value : options[0];
+  return `<label class="field"><span>${field[0].toUpperCase() + field.slice(1)}</span>
+    <select class="${prefix}-dir-${field}" data-idx="${idx}" ${readonly ? 'disabled' : ''}>${
+      options.map((o) => `<option value="${o}"${o === current ? ' selected' : ''}>${o}</option>`).join('')
+    }</select></label>`;
+}
 function sceneFieldsHTML(scenes, prefix, readonly = false) {
   const ro = readonly ? 'readonly' : '';
   return scenes.map((s, i) => `
     <div class="item" style="margin-bottom:12px">
       <strong>Scene ${i + 1}${s.beat ? ` · ${esc(s.beat)}` : ''}</strong>
+      ${s.imageUrl ? `<div style="margin-top:10px"><img src="${esc(s.imageUrl)}" alt="AI scene background" style="max-width:180px;border-radius:12px"></div>` : ''}
       <div class="scene-fields" style="margin-top:12px">
+        ${Object.keys(DIRECTION_OPTIONS).map((f) => directionSelectHTML(prefix, f, (s.direction || {})[f], i, readonly)).join('')}
         <label class="field"><span>Visual prompt</span>
           <textarea class="${prefix}-visual" data-idx="${i}" ${ro}>${esc(s.visualPrompt || s.visual || '')}</textarea></label>
         <label class="field"><span>On-screen text</span>
@@ -948,6 +966,9 @@ function collectScenes(scenes, prefix) {
   };
   return scenes.map((s, i) => ({
     ...s,
+    direction: Object.fromEntries(Object.keys(DIRECTION_OPTIONS).map((f) => [
+      f, val(`dir-${f}`, i, (s.direction || {})[f] || DIRECTION_OPTIONS[f][0]),
+    ])),
     visualPrompt: val('visual', i, s.visualPrompt),
     onScreenText: val('onscreen', i, s.onScreenText),
     narration: val('narration', i, s.narration),
@@ -1071,7 +1092,7 @@ function renderHTML(r) {
   const wide = r.format === '16:9' ? ' class="wide"' : '';
   return `<div class="item"><strong>Rendered</strong>
     <span class="tag green">${esc(r.format || '')}</span>
-    <span class="meta">${r.width && r.height ? `${r.width}x${r.height} · ` : ''}${r.durationSec ? `${r.durationSec}s` : ''}${r.engine === 'browser' ? ' · rendered in browser' : ''}</span>
+    <span class="meta">${r.width && r.height ? `${r.width}x${r.height} · ` : ''}${r.durationSec ? `${r.durationSec}s` : ''}${r.engine ? ` · ${esc(engineLabel(r.engine))}` : ''}</span>
     <video controls src="${esc(r.url)}"${wide}></video>
     <div class="row" style="margin:14px 0 0">
       <a href="${esc(r.url)}" download><button class="primary small">${icon('download')}Download ${esc(String(r.url).split('.').pop().toUpperCase())}</button></a>
@@ -1085,13 +1106,37 @@ function renderHTML(r) {
    FFMPEG_MISSING errors. In that case the video is rendered in this
    browser (canvas + MediaRecorder, see browser-render.js) and uploaded. */
 let serverFfmpegAvailable = null;
-async function checkServerFfmpeg() {
-  if (serverFfmpegAvailable !== null) return serverFfmpegAvailable;
+let serverToonAvailable = null;
+async function checkServerEngines() {
+  if (serverFfmpegAvailable !== null && serverToonAvailable !== null) {
+    return { ffmpeg: serverFfmpegAvailable, toon: serverToonAvailable };
+  }
   try {
     const health = await api('/api/health');
     serverFfmpegAvailable = health.ffmpegAvailable !== false;
-  } catch { serverFfmpegAvailable = true; } // unknown: try server, fall back on error
-  return serverFfmpegAvailable;
+    serverToonAvailable = Boolean(health.toonAvailable || (health.engines && health.engines.toon));
+  } catch { serverFfmpegAvailable = true; serverToonAvailable = false; }
+  return { ffmpeg: serverFfmpegAvailable, toon: serverToonAvailable };
+}
+async function checkServerFfmpeg() {
+  return (await checkServerEngines()).ffmpeg;
+}
+function engineLabel(engine) {
+  return { toon: 'Toon characters (server)', browser: 'characters (browser)',
+    'browser-toon': 'characters (browser)', ffmpeg: 'template cards (server)',
+    template: 'template cards' }[engine] || engine || '';
+}
+async function maybeGenerateSceneImages(projectId, enabled) {
+  if (!enabled) return null;
+  try {
+    const data = await api(`/api/projects/${projectId}/scene-images`, { method: 'POST', body: {} });
+    const made = (data && (data.generated ?? (data.images || []).length)) || 0;
+    if (made) toast(`AI scene images ready (${made}).`, 'success');
+    return data;
+  } catch (err) {
+    toast(`AI scene images skipped: ${err.message}`, 'error');
+    return null;
+  }
 }
 function isFfmpegMissing(err) {
   return Boolean(err && (err.code === 'FFMPEG_MISSING'
@@ -1106,7 +1151,7 @@ function browserRenderProgressHTML(percent, label) {
     <p class="hint" style="margin:0">This host has no server FFmpeg, so your browser is rendering the video. Keep this tab open and visible until it finishes.</p>
     <div class="browser-render-slot"></div></div>`;
 }
-async function browserRenderAndUpload(projectId, { format, subtitleStyle, container, project } = {}) {
+async function browserRenderAndUpload(projectId, { format, subtitleStyle, container, project, engine } = {}) {
   if (!window.BrowserRender || !window.BrowserRender.isSupported()) {
     throw new Error('Server rendering is unavailable on this host and this browser cannot record video. '
       + 'Try Chrome or Edge, or run the studio with Docker for server rendering.');
@@ -1133,12 +1178,14 @@ async function browserRenderAndUpload(projectId, { format, subtitleStyle, contai
   const rendered = await window.BrowserRender.renderProjectVideo(proj, {
     format: format || proj.options?.format,
     subtitleStyle: subtitleStyle || proj.options?.subtitleStyle,
+    engine: engine === 'template' ? 'template' : 'toon',
     container: slot,
     onProgress: ({ percent, sceneIndex, sceneCount }) =>
       paint(percent, `scene ${sceneIndex + 1} of ${sceneCount} —`),
   });
   paint(100, 'uploading your video…');
   const params = new URLSearchParams({
+    engine: engine === 'template' ? 'browser-template' : 'browser-toon',
     format: rendered.format,
     subtitleStyle: subtitleStyle || proj.options?.subtitleStyle || 'pill',
     durationSec: String(rendered.durationSec),
@@ -1181,31 +1228,45 @@ async function browserRenderAndUpload(projectId, { format, subtitleStyle, contai
  */
 async function renderVideoSmart(projectId, opts = {}) {
   const { format, subtitleStyle, container } = opts;
-  if (!opts.forceBrowser && await checkServerFfmpeg()) {
+  const engine = opts.engine || 'auto';
+  await maybeGenerateSceneImages(projectId, opts.aiImages);
+  const engines = await checkServerEngines();
+  const serverCan = engine === 'template' ? engines.ffmpeg
+    : engine === 'toon' ? engines.toon
+    : (engines.toon || engines.ffmpeg);
+  if (!opts.forceBrowser && serverCan) {
     try {
       if (opts.serverRender) return await opts.serverRender();
       return await api(`/api/projects/${projectId}/render`, {
-        method: 'POST', body: { format, subtitleStyle },
+        method: 'POST', body: { format, subtitleStyle, renderEngine: engine },
       });
     } catch (err) {
-      if (!isFfmpegMissing(err)) throw err;
-      serverFfmpegAvailable = false;
+      const code = err.code || (err.data && err.data.code);
+      if (!isFfmpegMissing(err) && code !== 'TOON_UNAVAILABLE') throw err;
+      if (code === 'TOON_UNAVAILABLE') serverToonAvailable = false;
+      else serverFfmpegAvailable = false;
     }
   }
-  return browserRenderAndUpload(projectId, { format, subtitleStyle, container, project: opts.project });
+  return browserRenderAndUpload(projectId, {
+    format, subtitleStyle, container, project: opts.project,
+    engine: engine === 'template' ? 'template' : 'toon',
+  });
 }
 
 $('renderBtn').addEventListener('click', async (e) => {
   if (!needProject()) return;
-  $('renderOut').innerHTML = loadingHTML('Rendering — scene cards, subtitles and voiceover…');
+  $('renderOut').innerHTML = loadingHTML('Rendering — animated characters, subtitles and voiceover…');
   try {
     const data = await withBusy(e.currentTarget, () => renderVideoSmart(currentProjectId, {
       format: $('formatSelect').value,
       subtitleStyle: $('editorSubtitleStyle').value,
+      engine: $('editorRenderEngine').value,
+      aiImages: $('editorAiImages').checked,
       container: $('renderOut'),
     }));
     $('renderOut').innerHTML = renderHTML(renderOf(data));
-    toast(data && data.engine === 'browser' ? 'Video rendered in your browser.' : 'Video rendered.', 'success');
+    const eng = (renderOf(data) || {}).engine || data.engine;
+    toast(`Video rendered${eng ? ` — ${engineLabel(eng)}` : ''}.`, 'success');
   } catch (err) { $('renderOut').innerHTML = errorHTML(err.message); }
 });
 
@@ -1491,6 +1552,8 @@ $('qStartBtn').addEventListener('click', async (e) => {
       creativity: Number($('qCreativity').value),
       sceneCount: Number($('qSceneCount').value) || 8,
       subtitleStyle: $('qSubtitleStyle').value,
+      renderEngine: $('qRenderEngine').value,
+      aiImages: $('qAiImages').checked,
     }));
     if (runId !== qRunSeq) return;
     q = {
@@ -1518,6 +1581,7 @@ $('qStartBtn').addEventListener('click', async (e) => {
  */
 async function runRenderStage(index, runId) {
   const stage = Q_STAGES[index];
+  const qEngine = () => ($('qRenderEngine') ? $('qRenderEngine').value : 'auto');
   const browserFallback = async (projectHint) => {
     $('qStagePanel').innerHTML = `<div class="glass review-card">
       <div class="review-head">${icon(stage.icon)}<h2>${stage.label}</h2><span class="tag">Stage ${index + 1} of ${Q_STAGES.length}</span></div>
@@ -1527,12 +1591,18 @@ async function runRenderStage(index, runId) {
       subtitleStyle: $('qSubtitleStyle').value,
       container: $('qBrowserRender'),
       project: projectHint,
+      engine: qEngine() === 'template' ? 'template' : 'toon',
     });
     const fresh = await api(`/api/projects/${q.projectId}`).catch(() => null);
     return { stage: 'render', status: 'done', result: render, project: (fresh && (fresh.project || fresh)) || q.project };
   };
   try {
-    if (!(await checkServerFfmpeg())) {
+    await maybeGenerateSceneImages(q.projectId, $('qAiImages') && $('qAiImages').checked);
+    const engines = await checkServerEngines();
+    const serverCan = qEngine() === 'template' ? engines.ffmpeg
+      : qEngine() === 'toon' ? engines.toon
+      : (engines.toon || engines.ffmpeg);
+    if (!serverCan) {
       // Proactive path: no server FFmpeg on this host. Make sure scenes
       // exist (user may have skipped the scenes stage), then render here.
       let proj = q.project;
@@ -1547,18 +1617,24 @@ async function runRenderStage(index, runId) {
       if (!q || q.runId !== runId) return null;
       return await browserFallback(proj);
     }
-    const data = await api(`/api/projects/${q.projectId}/pipeline/render`, { method: 'POST', body: {} });
+    const data = await api(`/api/projects/${q.projectId}/pipeline/render`, {
+      method: 'POST', body: { renderEngine: qEngine() },
+    });
     if (data && data.status === 'error'
-      && (data.code === 'FFMPEG_MISSING' || /ffmpeg not available|spawn ffmpeg ENOENT/i.test(data.error || ''))) {
-      serverFfmpegAvailable = false;
+      && (data.code === 'FFMPEG_MISSING' || data.code === 'TOON_UNAVAILABLE'
+        || /ffmpeg not available|spawn ffmpeg ENOENT/i.test(data.error || ''))) {
+      if (data.code === 'TOON_UNAVAILABLE') serverToonAvailable = false;
+      else serverFfmpegAvailable = false;
       if (!q || q.runId !== runId) return null;
       return await browserFallback(data.project || q.project);
     }
     return data;
   } catch (err) {
     if (!q || q.runId !== runId) return null;
-    if (isFfmpegMissing(err)) {
-      serverFfmpegAvailable = false;
+    const errCode = err.code || (err.data && err.data.code);
+    if (isFfmpegMissing(err) || errCode === 'TOON_UNAVAILABLE') {
+      if (errCode === 'TOON_UNAVAILABLE') serverToonAvailable = false;
+      else serverFfmpegAvailable = false;
       try { return await browserFallback(q.project); } catch (fallbackErr) {
         if (!q || q.runId !== runId) return null;
         showStageError(index, fallbackErr.message);
@@ -1725,8 +1801,8 @@ function showStageReview(index, status, data) {
   }
   if (stage.id === 'seo') bindPublishButtons(() => q.seo, 'qseo', () => q.projectId, () => q.videoUrl);
   $('qEditBtn').addEventListener('click', () => {
-    const fields = document.querySelectorAll('#qReviewBody textarea[readonly], #qReviewBody input[readonly]');
-    fields.forEach((f) => f.removeAttribute('readonly'));
+    const fields = document.querySelectorAll('#qReviewBody textarea[readonly], #qReviewBody input[readonly], #qReviewBody select[disabled]');
+    fields.forEach((f) => { f.removeAttribute('readonly'); f.removeAttribute('disabled'); });
     if (fields.length) { fields[0].focus(); toast('Editing enabled — Approve saves your changes.', 'info'); }
     else toast('Nothing editable in this stage — regenerate to change it.', 'info');
   });
@@ -1779,7 +1855,8 @@ function showFinal() {
   const title = qProjectField('topic') || qProjectField('prompt') || 'Your video';
   $('qFinal').innerHTML = `<div class="glass review-card" style="margin-top:6px">
     <div class="review-head">${icon('trophy')}<h2>Your video is ready</h2><span class="tag green">Pipeline complete</span></div>
-    <p class="hint">${esc(title)}</p>
+    <p class="hint">${esc(title)}${(q.project && q.project.render && q.project.render.engine)
+      ? ` · Rendered with ${esc(engineLabel(q.project.render.engine))}` : ''}</p>
     <div class="final-layout">
       <div>
         ${q.videoUrl

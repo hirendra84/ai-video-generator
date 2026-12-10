@@ -27,6 +27,8 @@ const templates = require('./lib/templates');
 const llm = require('./lib/llm');
 const social = require('./lib/social');
 const { renderProject, FORMATS, ffmpegAvailable } = require('./lib/render');
+const { toonAvailable, toonUnavailableError, renderToonProject } = require('./lib/toon-render');
+const directionLib = require('./lib/direction');
 
 const ROOT = __dirname;
 // On Vercel (serverless) the app directory is read-only; use /tmp for storage.
@@ -62,6 +64,8 @@ function defaultSettings() {
     creativity: 0.7,
     sceneCount: 6,
     subtitleStyle: 'pill',
+    renderEngine: 'auto', // auto | toon | template
+    aiImages: false,
     requireGenerationApproval: true,
     requirePublishingApproval: true,
   };
@@ -210,6 +214,9 @@ function applyOptions(project, body, settings) {
   pick('voice', cleanString(b.voice, 40));
   pick('tone', cleanString(b.tone, 60));
   pick('subtitleStyle', cleanString(b.subtitleStyle, 40));
+  pick('renderEngine', ['auto', 'toon', 'template'].includes(String(b.renderEngine || '').toLowerCase())
+    ? String(b.renderEngine).toLowerCase() : undefined);
+  if (b.aiImages !== undefined) pick('aiImages', b.aiImages === true || b.aiImages === 'true');
   if (b.durationSec !== undefined) pick('durationSec', clampInt(b.durationSec, 10, 600, o.durationSec || 60));
   if (b.sceneCount !== undefined) pick('sceneCount', clampInt(b.sceneCount, 1, 30, o.sceneCount || 6));
   if (b.creativity !== undefined) pick('creativity', cleanCreativity(b.creativity));
@@ -221,6 +228,8 @@ function applyOptions(project, body, settings) {
     o.tone = o.tone || settings.tone || 'dramatic';
     if (o.creativity === undefined) o.creativity = settings.creativity ?? 0.7;
     o.subtitleStyle = o.subtitleStyle || settings.subtitleStyle || 'pill';
+    o.renderEngine = o.renderEngine || settings.renderEngine || 'auto';
+    if (o.aiImages === undefined) o.aiImages = Boolean(settings.aiImages);
     o.durationSec = o.durationSec || 60;
   }
   // Keep legacy top-level fields in sync.
@@ -283,6 +292,8 @@ app.get('/api/providers', wrap(async (req, res) => {
       id: p.id, name: p.name, keyHint: p.keyHint,
       defaultModel: p.defaultModel, models: p.models,
       ttsModels: p.ttsModels || [], tts: p.tts,
+      image: llm.IMAGE_PROVIDERS.includes(p.id),
+      imageModel: llm.IMAGE_MODELS[p.id] || null,
     })),
     serverKeyConfigured: llm.serverKeyConfigured(),
   });
@@ -291,16 +302,21 @@ app.get('/api/providers', wrap(async (req, res) => {
 app.get('/api/health', (req, res) => {
   const cfg = llmConfig(req);
   const canFfmpeg = ffmpegAvailable();
+  const canToon = toonAvailable();
   res.json({
     ok: true,
     llmConfigured: cfg.configured,
     provider: cfg.provider,
     geminiConfigured: geminiConfigured(req, cfg),
     serverKeyConfigured: llm.serverKeyConfigured(),
-    // Serverless hosts (Vercel) have no FFmpeg: the frontend then renders
-    // the video in the user's browser and uploads the result.
+    // Serverless hosts (Vercel) have neither FFmpeg nor Python/pycairo:
+    // the frontend then renders animated characters in the user's browser
+    // and uploads the result. Docker/local get the ToonKit engine.
     ffmpegAvailable: canFfmpeg,
-    renderEngine: canFfmpeg ? 'ffmpeg' : 'browser',
+    toonAvailable: canToon,
+    engines: { toon: canToon, ffmpeg: canFfmpeg, browser: true },
+    // Default engine 'auto' resolves to:
+    renderEngine: canToon ? 'toon' : (canFfmpeg ? 'ffmpeg' : 'browser'),
   });
 });
 
@@ -437,8 +453,8 @@ function doScenes(project, sceneCount) {
   const count = sceneCount !== undefined && sceneCount !== null
     ? clampInt(sceneCount, 1, 30, undefined)
     : (project.options.sceneCount || undefined);
-  project.scenes = templates.planScenes(
-    project.script, project.options.durationSec || project.durationSec || 60, count);
+  project.scenes = directionLib.ensureScenesDirection(templates.planScenes(
+    project.script, project.options.durationSec || project.durationSec || 60, count), project.topic);
   project.subtitles = project.scenes.map((s, i) => ({
     index: i + 1, text: s.narration, sceneId: s.id,
   }));
@@ -477,19 +493,52 @@ async function doVoiceover(project, req, cfg, voiceOverride) {
   return project.voiceover;
 }
 
+/**
+ * Engine selection: explicit override > project option > 'auto'.
+ * auto -> ToonKit character animation when available, else FFmpeg cards
+ * (which itself reports FFMPEG_MISSING on serverless hosts so the
+ * frontend falls back to browser characters). 'toon' is strict: it
+ * errors TOON_UNAVAILABLE instead of silently downgrading. 'template'
+ * always uses the FFmpeg scene cards.
+ */
+function requestedRenderEngine(project, overrides = {}) {
+  const valid = (v) => (['auto', 'toon', 'template'].includes(String(v || '').toLowerCase())
+    ? String(v).toLowerCase() : null);
+  return valid(overrides.renderEngine) || valid(project.options.renderEngine) || 'auto';
+}
+
 async function doRender(project, overrides = {}) {
   if (!project.scenes.length) throw badRequest('Plan scenes first');
+  directionLib.ensureScenesDirection(project.scenes, project.topic);
   const format = FORMATS[overrides.format] ? overrides.format : (project.options.format || '9:16');
   const subtitleStyle = cleanString(overrides.subtitleStyle, 40) || project.options.subtitleStyle || 'pill';
-  const result = await renderProject(project, {
-    format,
+  const requested = requestedRenderEngine(project, overrides);
+  let result;
+  if (requested === 'toon' || (requested === 'auto' && toonAvailable())) {
+    if (!toonAvailable()) throw toonUnavailableError();
+    result = await renderToonProject(project, {
+      voiceoverPath: project.voiceover?.file,
+      outDir: OUTPUT_DIR,
+    });
+  } else {
+    result = await renderProject(project, {
+      format,
+      subtitleStyle,
+      voiceoverPath: project.voiceover?.file,
+      outDir: OUTPUT_DIR,
+    });
+    result = { ...result, engine: 'ffmpeg' };
+  }
+  project.render = {
+    ...result,
+    format: result.engine === 'toon' ? '9:16' : format,
     subtitleStyle,
-    voiceoverPath: project.voiceover?.file,
-    outDir: OUTPUT_DIR,
-  });
-  project.render = { ...result, format, subtitleStyle, engine: 'ffmpeg', renderedAt: new Date().toISOString() };
+    requestedEngine: requested,
+    renderedAt: new Date().toISOString(),
+  };
   project.options.format = format;
   project.options.subtitleStyle = subtitleStyle;
+  project.options.renderEngine = requested;
   project.status = 'completed';
   return { ...project.render, url: `/output/${path.basename(result.file)}` };
 }
@@ -572,7 +621,11 @@ app.put('/api/projects/:id/script', wrap(async (req, res) => {
   const db = loadDb();
   const project = getProject(db, req.params.id);
   if (!Array.isArray(req.body?.sections)) throw badRequest('sections array is required');
-  project.script = { ...(project.script || {}), sections: req.body.sections, source: 'edited' };
+  const sections = req.body.sections.map((section, i) => (section && typeof section === 'object'
+    ? { ...section, direction: directionLib.normalizeDirection(
+        { ...section, narration: section.text || section.narration }, i, project.topic) }
+    : section));
+  project.script = { ...(project.script || {}), sections, source: 'edited' };
   saveDb(db);
   res.json(project.script);
 }));
@@ -593,9 +646,120 @@ app.put('/api/projects/:id/scenes', wrap(async (req, res) => {
   const db = loadDb();
   const project = getProject(db, req.params.id);
   if (!Array.isArray(req.body?.scenes)) throw badRequest('scenes array is required');
-  project.scenes = req.body.scenes;
+  project.scenes = req.body.scenes.map((scene, i) => {
+    if (!scene || typeof scene !== 'object') throw badRequest(`scenes[${i}] must be an object`);
+    const out = { ...scene };
+    // Direction edits are validated against the shared enums; missing or
+    // invalid fields are filled deterministically, never stored raw.
+    out.direction = directionLib.normalizeDirection(out, i, project.topic);
+    if (out.imageUrl !== undefined) {
+      out.imageUrl = typeof out.imageUrl === 'string' && out.imageUrl.trim()
+        ? out.imageUrl.trim().slice(0, 500) : undefined;
+      if (out.imageUrl === undefined) delete out.imageUrl;
+    }
+    if (out.imagePrompt !== undefined) {
+      out.imagePrompt = typeof out.imagePrompt === 'string'
+        ? out.imagePrompt.slice(0, 1000) : undefined;
+      if (out.imagePrompt === undefined) delete out.imagePrompt;
+    }
+    return out;
+  });
   saveDb(db);
   res.json(project.scenes);
+}));
+
+// ---------- AI scene images (backgrounds) ----------
+function sceneImagePrompt(project, scene) {
+  const d = scene.direction || {};
+  return [
+    'Vertical 9:16 animated background plate for a cartoon explainer reel,',
+    'flat cel-shaded 3D toon style, bold colours, no text, no watermark,',
+    'leave the centre clear for an animated character.',
+    d.background ? `Setting: ${d.background}.` : '',
+    d.prop && d.prop !== 'none' ? `Include a ${d.prop}.` : '',
+    scene.visualPrompt || '',
+    `Topic: ${project.topic || ''}`,
+  ].filter(Boolean).join(' ').slice(0, 1000);
+}
+
+app.post('/api/projects/:id/scene-images', wrap(async (req, res) => {
+  const db = loadDb();
+  const project = getProject(db, req.params.id);
+  if (!project.scenes.length) throw badRequest('Plan scenes first');
+  if (!project.options.aiImages && req.body?.force !== true) {
+    const err = badRequest(
+      'AI scene images are off for this project. Turn on "AI images" in project options, '
+      + 'or send { "force": true } to generate them anyway.');
+    err.code = 'AI_IMAGES_DISABLED';
+    throw err;
+  }
+  const cfg = llmConfig(req);
+  if (!cfg.configured || !cfg.key) {
+    const err = badRequest(
+      'No API key available for AI scene images. Add a Gemini or OpenAI key in Settings '
+      + '(Bring Your Own Key), or set GEMINI_API_KEY on the server.');
+    err.code = 'NO_IMAGE_KEY';
+    throw err;
+  }
+  if (!llm.IMAGE_PROVIDERS.includes(cfg.provider)) {
+    const name = llm.providerInfo(cfg.provider)?.name || cfg.provider;
+    const err = badRequest(
+      `${name} cannot generate scene images here. AI scene images need a Gemini or OpenAI key — `
+      + 'add one in Settings (Bring Your Own Key), or turn off AI images.');
+    err.code = 'IMAGE_PROVIDER_UNSUPPORTED';
+    err.provider = cfg.provider;
+    throw err;
+  }
+  directionLib.ensureScenesDirection(project.scenes, project.topic);
+  const imageModel = headerValue(req, 'x-image-model')
+    || cleanString(req.body?.imageModel, 120) || undefined;
+  const prompts = Array.isArray(req.body?.prompts) ? req.body.prompts : [];
+  const only = Array.isArray(req.body?.sceneIndexes)
+    ? new Set(req.body.sceneIndexes.map(Number)) : null;
+  const results = [];
+  const errors = [];
+  for (let i = 0; i < project.scenes.length; i++) {
+    if (only && !only.has(i)) continue;
+    const scene = project.scenes[i];
+    const prompt = cleanString(prompts[i], 1000) || cleanString(scene.imagePrompt, 1000)
+      || sceneImagePrompt(project, scene);
+    scene.imagePrompt = prompt;
+    try {
+      const image = await llm.generateSceneImage({ prompt, config: cfg, imageModel });
+      const file = path.join(OUTPUT_DIR, `${project.id}-scene-${i}.${image.ext}`);
+      fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+      fs.writeFileSync(file, image.buffer);
+      scene.imageUrl = `/output/${path.basename(file)}`;
+      results.push({
+        index: i, sceneId: scene.id, imageUrl: scene.imageUrl,
+        model: image.model, provider: image.provider,
+      });
+    } catch (err) {
+      // Partial success is fine: keep going, report per-scene errors.
+      errors.push({
+        index: i, sceneId: scene.id,
+        error: scrubSecrets(req, err.message),
+        ...(err.code ? { code: err.code } : {}),
+      });
+    }
+  }
+  saveDb(db);
+  const body = {
+    scenes: project.scenes,
+    results,
+    errors,
+    generated: results.length,
+    failed: errors.length,
+    provider: cfg.provider,
+  };
+  if (!results.length && errors.length) {
+    return res.status(502).json({
+      ...body,
+      error: errors[0].error,
+      ...(errors[0].code ? { code: errors[0].code } : {}),
+    });
+  }
+  return res.json(body);
 }));
 
 // ---------- Video Generation (approval gate) ----------
@@ -624,6 +788,7 @@ app.post('/api/projects/:id/generation', wrap(async (req, res) => {
     approved: project.generation.approved,
     queue: project.scenes.map((s) => ({
       sceneId: s.id, prompt: s.visualPrompt, durationSec: s.durationSec, status: 'prompt-ready',
+      direction: s.direction || null, imageUrl: s.imageUrl || null,
     })),
     note: 'No public Muse video-generation API exists for standalone apps. Use these keyframe prompts with your AI video tool of choice, or render the narrated slideshow export in the Video Editor.',
   };
@@ -660,10 +825,12 @@ app.post('/api/projects/:id/render', wrap(async (req, res) => {
   const project = getProject(db, req.params.id);
   applyOptions(project, {
     format: req.body?.format, subtitleStyle: req.body?.subtitleStyle,
+    renderEngine: req.body?.renderEngine, aiImages: req.body?.aiImages,
   }, db.settings);
   const result = await doRender(project, {
     format: req.body?.format || project.options.format || db.settings.format,
     subtitleStyle: req.body?.subtitleStyle || project.options.subtitleStyle || db.settings.subtitleStyle,
+    renderEngine: req.body?.renderEngine,
   });
   saveDb(db);
   res.json(result);
@@ -742,15 +909,17 @@ app.post('/api/projects/:id/render/upload',
       const stale = path.join(OUTPUT_DIR, `${project.id}.${other}`);
       if (fs.existsSync(stale)) fs.rmSync(stale, { force: true });
     }
+    const uploadEngine = ['browser-toon', 'browser-template'].includes(req.query.engine)
+      ? req.query.engine : 'browser';
     project.render = {
       file, format, subtitleStyle, width, height, durationSec,
-      engine: 'browser', sizeBytes,
+      engine: uploadEngine, sizeBytes,
       renderedAt: new Date().toISOString(),
     };
     project.options.format = format;
     project.options.subtitleStyle = subtitleStyle;
     project.status = 'completed';
-    project.pipeline.render = { status: 'done', at: project.render.renderedAt, engine: 'browser' };
+    project.pipeline.render = { status: 'done', at: project.render.renderedAt, engine: uploadEngine };
     saveDb(db);
     res.json({ ...project.render, file: undefined, url: `/output/${path.basename(file)}` });
   }));
@@ -860,6 +1029,7 @@ app.post('/api/projects/:id/pipeline/:stage', wrap(async (req, res) => {
       result = await doRender(project, {
         format: req.body?.format || project.options.format || db.settings.format,
         subtitleStyle: req.body?.subtitleStyle || project.options.subtitleStyle || db.settings.subtitleStyle,
+        renderEngine: req.body?.renderEngine,
       });
     } else if (stage === 'seo') {
       result = await doSeo(project, cfg, { ai: req.body?.ai !== false, useTemplate: req.body?.useTemplate === true });
@@ -1027,6 +1197,11 @@ app.put('/api/settings', wrap(async (req, res) => {
   for (const key of ['requireGenerationApproval', 'requirePublishingApproval']) {
     if (key in body) db.settings[key] = Boolean(body[key]);
   }
+  if ('renderEngine' in body
+    && ['auto', 'toon', 'template'].includes(String(body.renderEngine || '').toLowerCase())) {
+    db.settings.renderEngine = String(body.renderEngine).toLowerCase();
+  }
+  if ('aiImages' in body) db.settings.aiImages = Boolean(body.aiImages);
   saveDb(db);
   res.json(settingsView(db, req));
 }));

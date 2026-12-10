@@ -187,6 +187,22 @@
           <label class="field"><span>Subtitle style</span>
             <select id="qSubtitleStyle" data-options="subtitle"></select>
           </label>
+          <label class="field"><span>Render engine</span>
+            <select id="qRenderEngine">
+              <option value="auto" selected>Auto — characters (recommended)</option>
+              <option value="toon">Toon characters</option>
+              <option value="template">Template cards</option>
+            </select>
+          </label>
+          <label class="field"><span>AI scene images</span>
+            <span class="switch" style="margin-top:6px">
+              <input type="checkbox" id="qAiImages">
+              <span class="track"></span>
+              <span>Generate backgrounds with my key
+                <small>Uses image-generation quota per scene. Off by default.</small>
+              </span>
+            </span>
+          </label>
         </div>
         <div class="quick-actions">
           <label class="switch">
@@ -327,6 +343,29 @@
           <button class="primary" data-goto="quick"><img src="https://img.icons8.com/fluency/96/sparkles.png" alt="">Start your first video</button>
         </div>
       </div>
+
+      <div class="glass guide-step">
+        <div class="guide-icon"><img src="https://img.icons8.com/fluency/96/clapperboard.png" alt=""><span class="step-num">7</span></div>
+        <div class="guide-body">
+          <h3>Character animation, engines and AI images</h3>
+          <p>Videos are animated with bean-head <strong>characters</strong>, not plain template cards. Every scene
+          carries direction — character, expression, action, background, prop and camera — written by the AI
+          script stage (or varied automatically in template mode) and editable in the
+          <a href="#" data-goto="scenes">Scene Planner</a> dropdowns.</p>
+          <ul>
+            <li><strong>Auto (recommended):</strong> uses the ToonKit Python character engine where the host
+            supports it (Docker / local), and the browser character renderer on serverless hosts like Vercel.</li>
+            <li><strong>Toon characters:</strong> always character animation — server engine when available,
+            otherwise rendered with characters in your browser.</li>
+            <li><strong>Template cards:</strong> the old text-card look, if you ever want it.</li>
+            <li><strong>Variation:</strong> character colours, backgrounds and props are seeded by your topic,
+            so different videos look different while re-renders stay consistent.</li>
+            <li><strong>AI scene images (optional, off by default):</strong> generates a background image per
+            scene with your own key (Gemini/OpenAI image models). It spends image-generation quota per scene,
+            so leave it off for everyday reels and turn it on for hero videos.</li>
+          </ul>
+        </div>
+      </div>
     </section>
 
     <!-- ================= DASHBOARD ================= -->
@@ -395,8 +434,8 @@
         <img src="https://img.icons8.com/fluency/96/clapperboard.png" alt="">
         <div>
           <h1>Scene Planner</h1>
-          <p class="hint" style="margin-bottom:0">Splits the script into scenes with a visual prompt,
-          on-screen text, narration and duration. Every field is editable.</p>
+          <p class="hint" style="margin-bottom:0">Splits the script into scenes with character direction (character, expression, action, background, prop, camera),
+          on-screen text, narration and duration. Every field is editable — direction drives the animated characters.</p>
         </div>
       </div>
       <div class="row" style="margin-top:20px">
@@ -451,7 +490,7 @@
         <div>
           <h1>Video Editor</h1>
           <p class="hint" style="margin-bottom:0">Edit subtitles, choose format and subtitle style,
-          then render a real MP4 with scene cards, subtitles and voiceover.</p>
+          then render a real MP4 with animated characters, subtitles and voiceover.</p>
         </div>
       </div>
       <div class="glass" style="padding:20px;margin:20px 0">
@@ -464,6 +503,21 @@
             </select></label>
           <label class="field"><span>Subtitle style</span>
             <select id="editorSubtitleStyle" data-options="subtitle"></select></label>
+          <label class="field"><span>Render engine</span>
+            <select id="editorRenderEngine">
+              <option value="auto" selected>Auto — characters (recommended)</option>
+              <option value="toon">Toon characters</option>
+              <option value="template">Template cards</option>
+            </select></label>
+          <label class="field"><span>AI scene images</span>
+            <span class="switch" style="margin-top:6px">
+              <input type="checkbox" id="editorAiImages">
+              <span class="track"></span>
+              <span>Generate backgrounds with my key
+                <small>Uses image-generation quota per scene.</small>
+              </span>
+            </span>
+          </label>
         </div>
         <div class="row" style="margin:18px 0 0">
           <button id="saveSubsBtn"><img src="https://img.icons8.com/fluency/96/subtitles.png" alt="">Save subtitles</button>
