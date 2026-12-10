@@ -152,6 +152,11 @@ function wrap(fn) {
       res.status(err.status || 400).json({
         error: scrubSecrets(req, err.message),
         ...(err.code ? { code: err.code } : {}),
+        ...(err.aiError ? { aiError: scrubSecrets(req, err.aiError) } : {}),
+        ...(err.source ? { source: err.source } : {}),
+        ...(err.canUseTemplate ? { canUseTemplate: true } : {}),
+        ...(err.provider ? { provider: err.provider } : {}),
+        ...(err.model ? { model: err.model } : {}),
       });
     }
   };
@@ -159,6 +164,22 @@ function wrap(fn) {
 function badRequest(message) {
   const e = new Error(message);
   e.status = 400;
+  return e;
+}
+/**
+ * An AI generation failure when a key IS configured. This must surface
+ * visibly — never silently substitute the offline template. The UI
+ * offers "Retry with AI" or an explicit "Use template instead".
+ */
+function aiFailure(cfg, err, what) {
+  const e = new Error(`AI ${what} failed: ${err.message}`);
+  e.status = err.status || 502;
+  e.code = err.code || 'AI_GENERATION_FAILED';
+  e.aiError = err.message;
+  e.source = 'ai-failed';
+  e.canUseTemplate = true;
+  e.provider = cfg.provider;
+  e.model = cfg.model;
   return e;
 }
 
@@ -355,14 +376,24 @@ app.get('/api/topics', wrap(async (req, res) => {
   if (req.query.ai === '1') {
     if (!cfg.configured) {
       return res.json({
-        ...base, ideas: templates.topicIdeas(theme),
-        aiError: 'No LLM API key available for AI topic ideas. Add your own key in Settings (Bring Your Own Key).',
+        ...base, ideas: templates.topicIdeas(theme), source: 'template',
+        aiError: 'No LLM API key available for AI topic ideas. Add your own key in Settings (Bring Your Own Key) — showing offline template ideas.',
       });
     }
     try {
-      return res.json({ ...base, ideas: await llm.aiTopicIdeas(theme, cfg) });
+      const out = await llm.aiTopicIdeas(theme, cfg);
+      return res.json({
+        ...base, ideas: out.ideas, source: out.provider,
+        provider: out.provider, model: out.model,
+        ...(out.modelNote ? { modelNote: out.modelNote } : {}),
+      });
     } catch (err) {
-      return res.json({ ...base, ideas: templates.topicIdeas(theme), aiError: scrubSecrets(req, err.message) });
+      // Key configured but AI failed: do NOT silently show templates.
+      return res.json({
+        ...base, ideas: [], source: 'ai-failed', canUseTemplate: true,
+        provider: cfg.provider, model: cfg.model,
+        aiError: scrubSecrets(req, err.message),
+      });
     }
   }
   return res.json({ ...base, ideas: templates.topicIdeas(theme) });
@@ -380,16 +411,18 @@ async function doScript(project, cfg, overrides = {}) {
     creativity: overrides.creativity !== undefined ? overrides.creativity : o.creativity,
   };
   let script;
-  if (overrides.ai !== false && cfg.configured) {
+  const wantAi = overrides.ai !== false && !overrides.useTemplate;
+  if (wantAi && cfg.configured) {
     try {
       script = await llm.aiScript({ ...opts, config: cfg });
     } catch (err) {
+      if (!overrides.useTemplateOnError) throw aiFailure(cfg, err, 'script generation');
       script = { ...templates.generateScript(opts), source: 'template-fallback', aiError: err.message };
     }
   } else {
-    script = { ...templates.generateScript(opts), source: 'template' };
-    if (overrides.ai === true && !cfg.configured) {
-      script.aiError = 'No LLM API key available for an AI script. Add your own key in Settings (Bring Your Own Key) — used the offline template instead.';
+    script = { ...templates.generateScript(opts), source: overrides.useTemplate ? 'template' : 'template' };
+    if (wantAi && !cfg.configured) {
+      script.aiError = 'No LLM API key available for an AI script. Add your own key in Settings (Bring Your Own Key) — this is the offline template script.';
     }
   }
   project.script = script;
@@ -459,22 +492,23 @@ async function doRender(project, overrides = {}) {
   return { ...project.render, url: `/output/${path.basename(result.file)}` };
 }
 
-async function doSeo(project, cfg, { ai = true } = {}) {
+async function doSeo(project, cfg, { ai = true, useTemplate = false } = {}) {
   let seo;
   let meta;
-  if (ai && cfg.configured) {
+  const wantAi = ai !== false && !useTemplate;
+  if (wantAi && cfg.configured) {
     try {
-      seo = await llm.aiSeo({ project, config: cfg });
-      meta = { source: cfg.provider, provider: cfg.provider, model: cfg.model };
+      const out = await llm.aiSeo({ project, config: cfg });
+      seo = out.seo;
+      meta = { source: out.provider, provider: out.provider, model: out.model, ...(out.modelNote ? { modelNote: out.modelNote } : {}) };
     } catch (err) {
-      seo = templates.templateSeo(project);
-      meta = { source: 'template-fallback', aiError: err.message };
+      throw aiFailure(cfg, err, 'SEO generation');
     }
   } else {
     seo = templates.templateSeo(project);
     meta = { source: 'template' };
-    if (ai && !cfg.configured) {
-      meta.aiError = 'No LLM API key available for AI SEO. Add your own key in Settings (Bring Your Own Key) — used the offline template instead.';
+    if (wantAi && !cfg.configured) {
+      meta.aiError = 'No LLM API key available for AI SEO. Add your own key in Settings (Bring Your Own Key) — this is the offline template SEO.';
     }
   }
   project.seo = seo;
@@ -483,7 +517,7 @@ async function doSeo(project, cfg, { ai = true } = {}) {
   return seo;
 }
 
-async function doTopic(project, cfg) {
+async function doTopic(project, cfg, { ai, useTemplate = false } = {}) {
   const prompt = (project.prompt || '').trim();
   const topic = (project.topic || '').trim();
   const needsRefine = !topic || (prompt && topic === prompt) || topic.split(/\s+/).filter(Boolean).length <= 3;
@@ -491,22 +525,27 @@ async function doTopic(project, cfg) {
     return { topic: project.topic, source: 'existing', message: 'Topic already set — kept as is.' };
   }
   const sourceText = prompt || topic;
-  if (cfg.configured && sourceText) {
+  const wantAi = ai !== false && !useTemplate;
+  if (wantAi && cfg.configured && sourceText) {
     try {
-      const refined = await llm.aiRefineTopic({
+      const out = await llm.aiRefineTopic({
         prompt: sourceText,
         language: project.options.language || project.language,
         config: cfg,
       });
-      project.topic = refined;
-      return { topic: refined, source: cfg.provider };
+      project.topic = out.topic;
+      return { topic: out.topic, source: out.provider, provider: out.provider, model: out.model, ...(out.modelNote ? { modelNote: out.modelNote } : {}) };
     } catch (err) {
-      project.topic = sourceText;
-      return { topic: project.topic, source: 'template-fallback', aiError: err.message };
+      throw aiFailure(cfg, err, 'topic generation');
     }
   }
   project.topic = sourceText;
-  return { topic: project.topic, source: 'template' };
+  return {
+    topic: project.topic, source: 'template',
+    ...(wantAi && !cfg.configured
+      ? { aiError: 'No LLM API key available for an AI topic. Add your own key in Settings (Bring Your Own Key) — kept your text as the topic.' }
+      : {}),
+  };
 }
 
 // ---------- Script Generator ----------
@@ -516,6 +555,7 @@ app.post('/api/projects/:id/script', wrap(async (req, res) => {
   applyOptions(project, req.body || {}, db.settings);
   const script = await doScript(project, llmConfig(req), {
     ai: req.body?.ai,
+    useTemplate: req.body?.useTemplate === true,
     tone: cleanString(req.body?.tone, 60),
     creativity: req.body?.creativity !== undefined ? cleanCreativity(req.body.creativity) : undefined,
     durationSec: req.body?.durationSec !== undefined ? clampInt(req.body.durationSec, 10, 600, undefined) : undefined,
@@ -730,10 +770,12 @@ app.get('/api/videos', wrap(async (req, res) => {
 app.post('/api/projects/:id/seo', wrap(async (req, res) => {
   const db = loadDb();
   const project = getProject(db, req.params.id);
-  const seo = await doSeo(project, llmConfig(req), { ai: req.body?.ai !== false });
+  const seo = await doSeo(project, llmConfig(req), {
+    ai: req.body?.ai !== false, useTemplate: req.body?.useTemplate === true,
+  });
   if (project.seoMeta?.aiError) project.seoMeta.aiError = scrubSecrets(req, project.seoMeta.aiError);
   saveDb(db);
-  res.json(seo);
+  res.json({ seo, seoMeta: project.seoMeta });
 }));
 
 app.put('/api/projects/:id/seo', wrap(async (req, res) => {
@@ -792,14 +834,14 @@ app.post('/api/projects/:id/pipeline/:stage', wrap(async (req, res) => {
   let errorCode;
   try {
     if (stage === 'topic') {
-      result = await doTopic(project, cfg);
+      result = await doTopic(project, cfg, { ai: req.body?.ai, useTemplate: req.body?.useTemplate === true });
     } else if (stage === 'script') {
-      result = await doScript(project, cfg, { ai: req.body?.ai });
+      result = await doScript(project, cfg, { ai: req.body?.ai, useTemplate: req.body?.useTemplate === true });
     } else if (stage === 'scenes') {
-      if (!project.script) await doScript(project, cfg, { ai: req.body?.ai });
+      if (!project.script) await doScript(project, cfg, { ai: req.body?.ai, useTemplate: req.body?.useTemplate === true });
       result = doScenes(project, req.body?.sceneCount ?? project.options.sceneCount ?? db.settings.sceneCount);
     } else if (stage === 'voiceover') {
-      if (!project.script) await doScript(project, cfg, { ai: req.body?.ai });
+      if (!project.script) await doScript(project, cfg, { ai: req.body?.ai, useTemplate: req.body?.useTemplate === true });
       try {
         result = await doVoiceover(project, req, cfg, req.body?.voice);
       } catch (err) {
@@ -810,7 +852,7 @@ app.post('/api/projects/:id/pipeline/:stage', wrap(async (req, res) => {
       }
     } else if (stage === 'render') {
       if (!project.scenes.length) {
-        if (!project.script) await doScript(project, cfg, { ai: req.body?.ai });
+        if (!project.script) await doScript(project, cfg, { ai: req.body?.ai, useTemplate: req.body?.useTemplate === true });
         doScenes(project, project.options.sceneCount ?? db.settings.sceneCount);
       }
       result = await doRender(project, {
@@ -818,13 +860,19 @@ app.post('/api/projects/:id/pipeline/:stage', wrap(async (req, res) => {
         subtitleStyle: req.body?.subtitleStyle || project.options.subtitleStyle || db.settings.subtitleStyle,
       });
     } else if (stage === 'seo') {
-      result = await doSeo(project, cfg, { ai: req.body?.ai !== false });
+      result = await doSeo(project, cfg, { ai: req.body?.ai !== false, useTemplate: req.body?.useTemplate === true });
     }
   } catch (err) {
     status = 'error';
     error = scrubSecrets(req, err.message);
     errorCode = err.code || undefined;
-    result = null;
+    result = err.aiError ? {
+      source: err.source || 'ai-failed',
+      aiError: scrubSecrets(req, err.aiError),
+      canUseTemplate: Boolean(err.canUseTemplate),
+      provider: err.provider || cfg.provider,
+      model: err.model || cfg.model,
+    } : null;
   }
   if (result && typeof result === 'object' && result.aiError) {
     result = { ...result, aiError: scrubSecrets(req, result.aiError) };
@@ -844,6 +892,7 @@ app.post('/api/projects/:id/pipeline/:stage', wrap(async (req, res) => {
     result,
     ...(error ? { error } : {}),
     ...(errorCode ? { code: errorCode } : {}),
+    ...(result && result.aiError ? { aiError: result.aiError, canUseTemplate: result.canUseTemplate } : {}),
   });
 }));
 
@@ -911,6 +960,16 @@ app.post('/api/projects/:id/publish/:platform', wrap(async (req, res) => {
   project.status = 'published';
   saveDb(db);
   res.json({ ok: true, platform, id: outcome.id, url: outcome.url || null });
+}));
+
+// ---------- Test your LLM key ----------
+app.post('/api/llm/test', wrap(async (req, res) => {
+  const cfg = llmConfig(req);
+  const out = await llm.testKey(cfg);
+  res.json({
+    ...out,
+    ...(out.error ? { error: scrubSecrets(req, out.error) } : {}),
+  });
 }));
 
 // ---------- Settings ----------

@@ -80,6 +80,15 @@ name), which also resolves the DeepSeek/OpenAI key-format ambiguity.
 A server-side `GEMINI_API_KEY` remains an **optional fallback** for
 self-hosters; a user's own key always takes priority.
 
+Use **Test key** in Settings to verify a key/provider/model with a tiny
+AI call before generating. If a key is configured but an AI call fails
+(invalid key, quota, unknown model, timeout), the stage **stops with a
+visible error** — the offline template is never substituted silently.
+You choose "Retry with AI" or explicitly "Use template instead". Every
+script/topic/SEO result carries a source badge (AI provider + model, or
+template), and a retired model name automatically retries once on a
+known-good fallback model.
+
 **Quota note:** Gemini TTS free tier allows roughly 10 requests/day; the
 studio chunks narration into ~3 requests per video (≈3 voiced videos/day
 per free key). Quota errors are reported clearly, never retried blindly.
@@ -182,6 +191,7 @@ configuration at all.
 | `GET /api/providers` | Supported LLM providers/models |
 | `GET /api/dashboard` | Stats + recent projects |
 | `GET /api/topics?theme=&ai=1` | Topic ideas (templates or AI) |
+| `POST /api/llm/test` | Test the BYOK key/provider/model with a tiny AI call |
 | `POST /api/projects` | Create project `{prompt/topic, mode, language, format, tone, creativity, sceneCount, …}` |
 | `POST /api/projects/:id/pipeline/:stage` | Run one automated stage: `topic`, `script`, `scenes`, `voiceover`, `render`, `seo` |
 | `POST/PUT /api/projects/:id/script` | Generate / save script |

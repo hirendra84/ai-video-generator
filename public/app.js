@@ -75,8 +75,16 @@ function effectiveLlmProvider() {
   return store.get(LS.llmProvider) || detectProvider(store.get(LS.llmKey));
 }
 function effectiveLlmModel() {
-  return store.get(LS.llmCustomModel) || store.get(LS.llmModel)
-    || (providerById(effectiveLlmProvider()) || {}).defaultModel || '';
+  const provider = effectiveLlmProvider();
+  const own = (providerById(provider) || {}).models || [];
+  // A saved model from a previous provider must not be sent to the new
+  // provider (it 404s). Ignore known models of other providers.
+  const usable = (m) => m && (own.includes(m)
+    || !PROVIDERS.some((p) => p.id !== provider && (p.models || []).includes(m)));
+  const custom = store.get(LS.llmCustomModel);
+  const saved = store.get(LS.llmModel);
+  return (usable(custom) && custom) || (usable(saved) && saved)
+    || (providerById(provider) || {}).defaultModel || '';
 }
 function effectiveTtsProvider() {
   return store.get(LS.ttsProvider) || detectProvider(store.get(LS.ttsKey));
@@ -147,6 +155,33 @@ function loadingHTML(text = 'Loading…') {
 function emptyHTML(iconName, text, btnLabel = '', goto = '') {
   return `<div class="glass empty">${icon(iconName)}<p>${esc(text)}</p>${
     btnLabel ? `<button class="primary" data-goto="${esc(goto)}">${esc(btnLabel)}</button>` : ''}</div>`;
+}
+const AI_SOURCES = ['gemini', 'openai', 'anthropic', 'groq', 'openrouter', 'xai', 'deepseek'];
+/** Badge showing where content came from: AI (provider/model), template, or fallback. */
+function sourceBadgeHTML(meta, label = 'script') {
+  if (!meta || !meta.source) return '';
+  if (AI_SOURCES.includes(meta.source)) {
+    return `<span class="tag green">AI ${esc(label)} (${esc(providerName(meta.provider || meta.source))}${meta.model ? ` · ${esc(meta.model)}` : ''})</span>`
+      + (meta.modelNote ? ` <span class="tag amber">${esc(meta.modelNote)}</span>` : '');
+  }
+  if (meta.source === 'template-fallback') {
+    return `<span class="tag amber">Template fallback — AI failed${meta.aiError ? `: ${esc(meta.aiError)}` : ''}</span>`;
+  }
+  if (meta.source === 'template') return `<span class="tag amber">Template ${esc(label)} (offline, no AI)</span>`;
+  if (meta.source === 'edited') return `<span class="tag">Edited by you</span>`;
+  if (meta.source === 'existing') return `<span class="tag">Your topic, kept as is</span>`;
+  return `<span class="tag">${esc(meta.source)}</span>`;
+}
+function aiErrorBannerHTML(aiError, retryId, templateId) {
+  return `<div class="glass item error-box" style="margin-bottom:14px">
+    <strong>AI generation failed — your key was NOT used successfully</strong>
+    <div class="err-msg" style="margin-top:6px">${esc(aiError)}</div>
+    <p class="hint" style="margin:10px 0 0">Check the key/model in Settings (use Test key), then retry — or explicitly continue with the offline template.</p>
+    <div class="review-actions">
+      <button class="primary" id="${retryId}">${icon('refresh')}Retry with AI</button>
+      <button id="${templateId}">Use template instead</button>
+      <button class="ghost" data-goto="settings">${icon('settings')}Open Settings</button>
+    </div></div>`;
 }
 function errorHTML(message) {
   return `<div class="glass item error-box"><strong>Something went wrong</strong>
@@ -372,10 +407,44 @@ $('llmSaveBtn').addEventListener('click', async () => {
   renderKeyStatuses();
   loadSettings().catch(() => {});
 });
+$('llmTestBtn').addEventListener('click', async (e) => {
+  // Test the typed key if present (before saving), else the saved key.
+  const typedKey = $('llmKeyInput').value.trim();
+  const chosen = $('llmProviderSelect').value;
+  const provider = chosen !== 'auto' ? chosen : (detectProvider(typedKey) || effectiveLlmProvider());
+  const model = $('llmCustomModel').value.trim() || $('llmModelSelect').value || effectiveLlmModel();
+  const headers = {};
+  if (typedKey) {
+    headers['x-llm-api-key'] = typedKey;
+    if (provider) headers['x-llm-provider'] = provider;
+    if (model) headers['x-llm-model'] = model;
+  }
+  if (!typedKey && !store.get(LS.llmKey) && !serverKeyConfigured) {
+    $('llmTestResult').innerHTML = '<span class="dot off"></span><span>Paste your API key above first, then test it.</span>';
+    return;
+  }
+  $('llmTestResult').innerHTML = '<span class="spinner"></span><span>Testing your key with a tiny AI call…</span>';
+  try {
+    const data = await withBusy(e.currentTarget, () =>
+      api('/api/llm/test', { method: 'POST', body: {}, headers }));
+    if (data.ok) {
+      $('llmTestResult').innerHTML = `<span class="dot on"></span><span><strong>Key works.</strong>
+        ${esc(providerName(data.provider))} · model ${esc(data.model || '')} · responded in ${data.latencyMs} ms.
+        ${data.modelNote ? esc(data.modelNote) : 'AI generation will use this key.'}</span>`;
+      toast('API key verified — AI generation is ready.', 'success');
+    } else {
+      $('llmTestResult').innerHTML = `<span class="dot off"></span><span><strong>Key test failed.</strong> ${esc(data.error || 'Unknown error')}</span>`;
+      toast('API key test failed — see the message in Settings.', 'error');
+    }
+  } catch (err) {
+    $('llmTestResult').innerHTML = `<span class="dot off"></span><span><strong>Key test failed.</strong> ${esc(err.message)}</span>`;
+  }
+});
 $('llmRemoveBtn').addEventListener('click', () => {
   store.set(LS.llmKey, ''); store.set(LS.llmProvider, '');
   store.set(LS.llmModel, ''); store.set(LS.llmCustomModel, '');
   $('llmProviderSelect').value = 'auto';
+  $('llmTestResult').innerHTML = '';
   toast('Your API key was removed from this browser.', 'success');
   renderKeyStatuses(); refreshModelDropdown();
   loadSettings().catch(() => {});
@@ -523,15 +592,24 @@ async function loadTopics(ai, btn) {
     const theme = $('themeSelect').value;
     const data = await withBusy(btn, () =>
       api(`/api/topics?theme=${encodeURIComponent(theme)}${ai ? '&ai=1' : ''}`));
-    if (data.aiError) toast(`AI ideas unavailable, showing templates: ${data.aiError}`, 'error');
     const ideas = data.ideas || [];
-    $('topicList').innerHTML = ideas.length ? ideas.map((idea) => `
+    const banner = data.source === 'ai-failed'
+      ? aiErrorBannerHTML(data.aiError || 'AI topic generation failed.', 'topicsRetryAiBtn', 'topicsUseTemplateBtn')
+      : (data.aiError
+        ? `<div class="callout info" style="margin-bottom:14px">${icon('light-on')}<span>${esc(data.aiError)}</span></div>`
+        : (data.source && data.source !== 'template'
+          ? `<p style="margin:0 0 14px">${sourceBadgeHTML(data, 'ideas')}</p>` : ''));
+    $('topicList').innerHTML = banner + (ideas.length ? ideas.map((idea) => `
       <div class="item"><strong>${esc(idea.title)}</strong>
         <div class="meta"><span class="tag">${esc(idea.theme || theme || 'general')}</span>
         <span class="tag">${esc(idea.source || 'curated')}</span></div>
         <button data-topic="${esc(idea.title)}" class="use-topic primary small" style="margin-top:12px">${icon('sparkles')}Use this topic</button>
       </div>`).join('')
-      : emptyHTML('search', 'No ideas for this theme yet. Try another theme or generate AI ideas.');
+      : (data.source === 'ai-failed' ? '' : emptyHTML('search', 'No ideas for this theme yet. Try another theme or generate AI ideas.')));
+    const retryBtn = $('topicsRetryAiBtn');
+    if (retryBtn) retryBtn.addEventListener('click', (e) => loadTopics(true, e.currentTarget));
+    const templateBtn = $('topicsUseTemplateBtn');
+    if (templateBtn) templateBtn.addEventListener('click', (e) => loadTopics(false, e.currentTarget));
     document.querySelectorAll('.use-topic').forEach((b) => b.addEventListener('click', async () => {
       try {
         await withBusy(b, async () => {
@@ -562,7 +640,10 @@ function scriptSectionsOf(script) {
 function renderScript(script, containerId = 'scriptOut', cls = 'script-text') {
   scriptSections = scriptSectionsOf(script);
   $(containerId).innerHTML = (script && script.source
-    ? `<p class="hint">Source: ${esc(script.source)}${script.language ? ` · ${esc(script.language)}` : ''}${script.mode ? ` · ${esc(script.mode)}` : ''}</p>` : '')
+    ? `<p style="margin:0 0 14px">${sourceBadgeHTML(script, 'script')}
+       ${script.language ? `<span class="tag">${esc(script.language)}</span>` : ''}${script.mode ? `<span class="tag">${esc(script.mode)}</span>` : ''}</p>
+       ${script.aiError && script.source !== 'template-fallback'
+         ? `<div class="callout info" style="margin-bottom:14px">${icon('light-on')}<span>${esc(script.aiError)}</span></div>` : ''}` : '')
     + (scriptSections.length ? scriptSections.map((s, i) => `
       <div class="item" style="margin-bottom:12px">
         <span class="tag">${esc(s.beat || `part ${i + 1}`)}</span>${s.emotion ? `<span class="tag">[${esc(s.emotion)}]</span>` : ''}
@@ -576,21 +657,35 @@ function collectScriptSections(cls = 'script-text') {
     return { ...s, text: field ? field.value : s.text };
   });
 }
-$('genScriptBtn').addEventListener('click', async (e) => {
-  if (!needProject()) return;
-  $('scriptOut').innerHTML = loadingHTML('Writing your script…');
+async function generateManualScript(useTemplate, btn) {
+  $('scriptOut').innerHTML = loadingHTML(useTemplate ? 'Building template script…' : 'Writing your script with AI…');
   try {
-    const script = await withBusy(e.currentTarget, () => api(`/api/projects/${currentProjectId}/script`, {
+    const script = await withBusy(btn, () => api(`/api/projects/${currentProjectId}/script`, {
       method: 'POST',
       body: {
         tone: $('scriptTone').value,
         creativity: Number($('scriptCreativity').value),
         language: $('scriptLanguage').value,
+        ...(useTemplate ? { useTemplate: true } : { ai: true }),
       },
     }));
-    renderScript(script.script || script);
-    toast('Script generated. Edit any section, then save.', 'success');
-  } catch (err) { $('scriptOut').innerHTML = errorHTML(err.message); }
+    const data = script.script || script;
+    renderScript(data);
+    toast(data.source === 'template' || data.source === 'template-fallback'
+      ? 'Template script ready (not AI). Edit any section, then save.'
+      : 'AI script generated. Edit any section, then save.',
+    data.source === 'template' ? 'info' : 'success');
+  } catch (err) {
+    if (err.data && err.data.aiError) {
+      $('scriptOut').innerHTML = aiErrorBannerHTML(err.data.aiError, 'scriptRetryAiBtn', 'scriptUseTemplateBtn');
+      $('scriptRetryAiBtn').addEventListener('click', (e) => generateManualScript(false, e.currentTarget));
+      $('scriptUseTemplateBtn').addEventListener('click', (e) => generateManualScript(true, e.currentTarget));
+    } else $('scriptOut').innerHTML = errorHTML(err.message);
+  }
+}
+$('genScriptBtn').addEventListener('click', (e) => {
+  if (!needProject()) return;
+  generateManualScript(false, e.currentTarget);
 });
 $('saveScriptBtn').addEventListener('click', async (e) => {
   if (!needProject()) return;
@@ -1027,21 +1122,41 @@ function renderPublishStatus() {
     </div></div>`;
 }
 let manualVideoUrl = '';
-$('genSeoBtn').addEventListener('click', async (e) => {
-  if (!needProject()) return;
-  $('seoOut').innerHTML = loadingHTML('Writing SEO for every platform…');
+async function generateManualSeo(useTemplate, btn) {
+  $('seoOut').innerHTML = loadingHTML(useTemplate ? 'Building template SEO…' : 'Writing SEO with AI for every platform…');
   try {
-    const data = await withBusy(e.currentTarget, () =>
-      api(`/api/projects/${currentProjectId}/seo`, { method: 'POST', body: {} }));
+    const data = await withBusy(btn, () =>
+      api(`/api/projects/${currentProjectId}/seo`, {
+        method: 'POST', body: useTemplate ? { useTemplate: true } : { ai: true },
+      }));
     manualSeo = seoOf(data);
+    const meta = data.seoMeta || (data.project && data.project.seoMeta) || null;
     const project = data.project || {};
     manualVideoUrl = (project.render && project.render.url) || manualVideoUrl;
-    $('seoOut').innerHTML = manualSeo.length
+    const badge = meta && meta.source
+      ? `<p style="margin:0 0 14px">${sourceBadgeHTML(meta, 'SEO')}</p>`
+        + (meta.aiError && meta.source !== 'template-fallback'
+          ? `<div class="callout info" style="margin-bottom:14px">${icon('light-on')}<span>${esc(meta.aiError)}</span></div>` : '')
+      : '';
+    $('seoOut').innerHTML = badge + (manualSeo.length
       ? seoCardsHTML(manualSeo, 'mseo')
-      : emptyHTML('target', 'No SEO returned. Render the video first, then generate SEO.');
+      : emptyHTML('target', 'No SEO returned. Render the video first, then generate SEO.'));
     bindPublishButtons(() => manualSeo, 'mseo', () => currentProjectId, () => manualVideoUrl);
-    if (manualSeo.length) toast('SEO generated. Edit anything, then publish.', 'success');
-  } catch (err) { $('seoOut').innerHTML = errorHTML(err.message); }
+    if (manualSeo.length) {
+      toast(meta && meta.source === 'template' ? 'Template SEO ready (not AI).' : 'AI SEO generated. Edit anything, then publish.',
+        meta && meta.source === 'template' ? 'info' : 'success');
+    }
+  } catch (err) {
+    if (err.data && err.data.aiError) {
+      $('seoOut').innerHTML = aiErrorBannerHTML(err.data.aiError, 'seoRetryAiBtn', 'seoUseTemplateBtn');
+      $('seoRetryAiBtn').addEventListener('click', (e) => generateManualSeo(false, e.currentTarget));
+      $('seoUseTemplateBtn').addEventListener('click', (e) => generateManualSeo(true, e.currentTarget));
+    } else $('seoOut').innerHTML = errorHTML(err.message);
+  }
+}
+$('genSeoBtn').addEventListener('click', (e) => {
+  if (!needProject()) return;
+  generateManualSeo(false, e.currentTarget);
 });
 $('saveSeoBtn').addEventListener('click', async (e) => {
   if (!needProject()) return;
@@ -1238,7 +1353,7 @@ async function runRenderStage(index, runId) {
   }
 }
 
-async function runStage(index) {
+async function runStage(index, opts = {}) {
   const stage = Q_STAGES[index];
   const runId = q.runId;
   q.index = index;
@@ -1256,7 +1371,10 @@ async function runStage(index) {
     } else {
       data = await api(`/api/projects/${q.projectId}/pipeline/${stage.id}`, {
         method: 'POST',
-        body: stage.id === 'voiceover' ? { voice: $('qVoice').value } : {},
+        body: {
+          ...(stage.id === 'voiceover' ? { voice: $('qVoice').value } : {}),
+          ...(opts.useTemplate ? { useTemplate: true } : { ai: true }),
+        },
       });
     }
   } catch (err) {
@@ -1268,7 +1386,7 @@ async function runStage(index) {
   mergeQProject(data.project);
   if (data.result && stage.id === 'seo') { const s = seoOf(data.result); if (s.length) q.seo = s; }
   const status = data.status || 'done';
-  if (status === 'error') { showStageError(index, data.error || `${stage.label} stage failed.`); return; }
+  if (status === 'error') { showStageError(index, data.error || `${stage.label} stage failed.`, data); return; }
   if (q.auto) {
     q.states[stage.id] = status === 'skipped' ? 'skipped' : 'done';
     renderStepper();
@@ -1284,21 +1402,27 @@ function advance(index) {
   if (index + 1 < Q_STAGES.length) runStage(index + 1);
   else showFinal();
 }
-function showStageError(index, message) {
+function showStageError(index, message, data = {}) {
   const stage = Q_STAGES[index];
   q.states[stage.id] = 'error';
   renderStepper();
+  const aiFailed = Boolean(data.aiError || data.canUseTemplate);
   $('qStagePanel').innerHTML = `<div class="glass review-card error-box">
     <div class="review-head">${icon(stage.icon)}<h2>${stage.label} hit a problem</h2><span class="tag red">Error</span></div>
-    <p class="err-msg">${esc(message)}</p>
-    <p class="hint" style="margin-bottom:0">Retry the stage, or skip it and continue with the rest of the pipeline.
-    ${stage.id === 'voiceover' ? 'Skipping voiceover renders a silent video — add a Gemini/OpenAI TTS key in Settings to enable narration.' : ''}</p>
+    <p class="err-msg">${esc(aiFailed ? data.aiError : message)}</p>
+    <p class="hint" style="margin-bottom:0">${aiFailed
+      ? 'Your API key is configured but the AI call failed, so nothing was generated with AI — and no template was substituted silently. Check the key/model in Settings (use Test key), retry with AI, or explicitly continue with the offline template.'
+      : `Retry the stage, or skip it and continue with the rest of the pipeline.
+    ${stage.id === 'voiceover' ? 'Skipping voiceover renders a silent video — add a Gemini/OpenAI TTS key in Settings to enable narration.' : ''}`}</p>
     <div class="review-actions">
-      <button class="primary" id="qRetryBtn">${icon('refresh')}Retry ${stage.label}</button>
+      <button class="primary" id="qRetryBtn">${icon('refresh')}${aiFailed ? 'Retry with AI' : `Retry ${stage.label}`}</button>
+      ${aiFailed ? '<button id="qUseTemplateBtn">Use template instead</button>' : ''}
       <button id="qSkipBtn">Skip this stage</button>
       <button class="ghost" data-goto="settings">${icon('settings')}Open Settings</button>
     </div></div>`;
   $('qRetryBtn').addEventListener('click', () => runStage(index));
+  const templateBtn = $('qUseTemplateBtn');
+  if (templateBtn) templateBtn.addEventListener('click', () => runStage(index, { useTemplate: true }));
   $('qSkipBtn').addEventListener('click', () => {
     q.states[stage.id] = 'skipped';
     renderStepper();
@@ -1315,14 +1439,20 @@ function stageReviewBody(stage, status, data) {
   if (stage.id === 'topic') {
     const topic = result.topic || result.title || qProjectField('topic') || qProjectField('prompt') || '';
     const angle = result.angle || result.description || qProjectField('angle') || '';
-    return `<label class="field"><span>Topic title</span>
+    return `<p style="margin:0 0 14px">${sourceBadgeHTML(result, 'topic')}</p>
+      ${result.aiError ? `<div class="callout info" style="margin-bottom:14px">${icon('light-on')}<span>${esc(result.aiError)}</span></div>` : ''}
+      <label class="field"><span>Topic title</span>
         <input type="text" id="qTopicTitle" value="${esc(topic)}" readonly></label>
       ${angle ? `<p class="hint" style="margin-top:14px">${esc(angle)}</p>` : ''}`;
   }
   if (stage.id === 'script') {
-    q.scriptSections = scriptSectionsOf(result.sections ? result : (qProjectField('script') || result));
+    const scriptMeta = result.sections ? result : (qProjectField('script') || result);
+    q.scriptSections = scriptSectionsOf(scriptMeta);
     if (!q.scriptSections.length) return emptyHTML('document', 'The script stage returned no sections. Regenerate to try again.');
-    return q.scriptSections.map((s, i) => `
+    return `<p style="margin:0 0 14px">${sourceBadgeHTML(scriptMeta, 'script')}</p>`
+      + (scriptMeta.aiError && scriptMeta.source !== 'template-fallback'
+        ? `<div class="callout info" style="margin-bottom:14px">${icon('light-on')}<span>${esc(scriptMeta.aiError)}</span></div>` : '')
+      + q.scriptSections.map((s, i) => `
       <div class="item" style="margin-bottom:12px">
         <span class="tag">${esc(s.beat || `part ${i + 1}`)}</span>${s.emotion ? `<span class="tag">[${esc(s.emotion)}]</span>` : ''}
         <textarea class="qscript-text" data-idx="${i}" style="margin-top:10px" readonly>${esc(s.text || '')}</textarea>
@@ -1347,7 +1477,11 @@ function stageReviewBody(stage, status, data) {
   if (stage.id === 'seo') {
     if (!q.seo.length) q.seo = seoOf(result);
     if (!q.seo.length) return emptyHTML('target', 'The SEO stage returned nothing. Regenerate to try again.');
-    return seoCardsHTML(q.seo, 'qseo', true);
+    const seoMeta = qProjectField('seoMeta');
+    return (seoMeta && seoMeta.source ? `<p style="margin:0 0 14px">${sourceBadgeHTML(seoMeta, 'SEO')}</p>`
+      + (seoMeta.aiError && seoMeta.source !== 'template-fallback'
+        ? `<div class="callout info" style="margin-bottom:14px">${icon('light-on')}<span>${esc(seoMeta.aiError)}</span></div>` : '') : '')
+      + seoCardsHTML(q.seo, 'qseo', true);
   }
   return `<pre>${esc(JSON.stringify(result, null, 2))}</pre>`;
 }
