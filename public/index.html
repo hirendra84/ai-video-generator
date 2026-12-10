@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Fully Automated AI Video Production Studio</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">🎬 AI Video<br>Production Studio</div>
+    <nav id="nav">
+      <button data-section="dashboard" class="active">📊 Dashboard</button>
+      <button data-section="topics">🔍 Discover Topics</button>
+      <button data-section="script">✍️ Script Generator</button>
+      <button data-section="scenes">🎞️ Scene Planner</button>
+      <button data-section="generation">🤖 Video Generation</button>
+      <button data-section="voiceover">🎙️ Voiceover Studio</button>
+      <button data-section="editor">✂️ Video Editor</button>
+      <button data-section="videos">✅ Completed Videos</button>
+      <button data-section="publishing">🚀 Publishing</button>
+      <button data-section="settings">⚙️ Settings</button>
+    </nav>
+    <div class="project-picker">
+      <label>Current project</label>
+      <select id="projectSelect"><option value="">— none —</option></select>
+      <button id="newProjectBtn" class="primary">+ New project</button>
+    </div>
+  </aside>
+
+  <main>
+    <section id="section-dashboard" class="panel active">
+      <h1>Dashboard</h1>
+      <div class="cards" id="dashCards"></div>
+      <h2>Recent projects</h2>
+      <div id="recentProjects"></div>
+    </section>
+
+    <section id="section-topics" class="panel">
+      <h1>Discover Topics</h1>
+      <p class="hint">Pick a theme, or generate AI ideas when a Gemini key is configured. Click an idea to start a project.</p>
+      <div class="row">
+        <select id="themeSelect"></select>
+        <button id="loadTopicsBtn">Load ideas</button>
+        <button id="aiTopicsBtn">✨ AI ideas (Gemini)</button>
+      </div>
+      <div id="topicList" class="list"></div>
+    </section>
+
+    <section id="section-script" class="panel">
+      <h1>Script Generator</h1>
+      <p class="hint">Story-first: hook → escalation → twist → explanation → closing question. Emotion tags guide the voice.</p>
+      <div class="row">
+        <button id="genScriptBtn" class="primary">Generate script</button>
+        <button id="saveScriptBtn">Save edits</button>
+      </div>
+      <div id="scriptOut"></div>
+    </section>
+
+    <section id="section-scenes" class="panel">
+      <h1>Scene Planner</h1>
+      <p class="hint">Splits the script into scenes with a visual prompt, on-screen text and duration.</p>
+      <button id="planScenesBtn" class="primary">Plan scenes</button>
+      <div id="scenesOut" class="list"></div>
+    </section>
+
+    <section id="section-generation" class="panel">
+      <h1>Video Generation</h1>
+      <p class="hint">Manual approval is required before expensive generation. Approving unlocks the scene keyframe prompt queue for your AI video tool.</p>
+      <div class="row">
+        <button id="approveGenBtn">✅ Approve generation</button>
+        <button id="queueGenBtn" class="primary">Build generation queue</button>
+      </div>
+      <div id="generationOut"></div>
+    </section>
+
+    <section id="section-voiceover" class="panel">
+      <h1>Voiceover Studio</h1>
+      <p class="hint">Hindi / English narration with Gemini TTS (chunked into ~3 requests per video to respect free-tier quota).</p>
+      <div class="row">
+        <label>Voice
+          <select id="voiceSelect">
+            <option>Orus</option><option>Puck</option><option>Charon</option>
+            <option>Kore</option><option>Fenrir</option><option>Aoede</option>
+          </select>
+        </label>
+        <button id="genVoiceBtn" class="primary">Generate voiceover</button>
+      </div>
+      <div id="voiceOut"></div>
+    </section>
+
+    <section id="section-editor" class="panel">
+      <h1>Video Editor</h1>
+      <p class="hint">Edit subtitles, choose the format, and render a real MP4 (scene cards + subtitles + voiceover).</p>
+      <div class="row">
+        <label>Format
+          <select id="formatSelect">
+            <option value="9:16">9:16 vertical (1080×1920)</option>
+            <option value="16:9">16:9 landscape (1920×1080)</option>
+            <option value="1:1">1:1 square (1080×1080)</option>
+          </select>
+        </label>
+        <button id="saveSubsBtn">Save subtitles</button>
+        <button id="renderBtn" class="primary">🎬 Render MP4</button>
+      </div>
+      <div id="subsOut" class="list"></div>
+      <div id="renderOut"></div>
+    </section>
+
+    <section id="section-videos" class="panel">
+      <h1>Completed Videos</h1>
+      <div id="videosOut" class="list"></div>
+    </section>
+
+    <section id="section-publishing" class="panel">
+      <h1>Publishing</h1>
+      <p class="hint">Ready-to-post packages for YouTube Shorts, Instagram Reels and Facebook Reels. Approval required; posting itself stays manual from each app.</p>
+      <button id="genPublishBtn" class="primary">Prepare publishing packages</button>
+      <div id="publishOut" class="list"></div>
+    </section>
+
+    <section id="section-settings" class="panel">
+      <h1>Settings</h1>
+      <div id="settingsOut"></div>
+      <div class="row">
+        <label>Default language
+          <select id="setLanguage"><option value="hi">Hindi</option><option value="en">English</option></select>
+        </label>
+        <label>Default format
+          <select id="setFormat"><option value="9:16">9:16</option><option value="16:9">16:9</option><option value="1:1">1:1</option></select>
+        </label>
+        <label>Default voice <input id="setVoice" type="text"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="setGenApproval"> Require approval before generation</label>
+      <label class="check"><input type="checkbox" id="setPubApproval"> Require approval before publishing</label>
+      <button id="saveSettingsBtn" class="primary">Save settings</button>
+    </section>
+  </main>
+</div>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

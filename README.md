@@ -1,185 +1,158 @@
-# AI Video Generator — Code-Based Animated Explainer Reels
+# Fully Automated AI Video Production Studio
 
-Turn a Hindi voiceover script into a finished, vertical animated explainer
-reel (1080×1920) entirely from code — no AI video-generation model, no
-stock footage, no manual editing timeline.
+A complete AI-powered video production and automation platform that takes a
+short-form video from idea to a publish-ready package:
 
-Built for the [@indieexplainer](https://www.instagram.com/indieexplainer/)
-format: story-first Hindi explainers with constant motion, a continuous
-camera feel, narration acted out literally on screen, and a twist ending —
-65–75 seconds, over a minute, every time.
+**Topic research → Script → Scene planning → AI video generation queue →
+Voiceover → Editing → Subtitles → MP4 export → Publishing preparation**
+for YouTube Shorts, Instagram Reels and Facebook Reels — with Hindi and
+English support and a specialist exercise/fitness video mode.
 
-## What it does
+Manual approval is required before expensive generation and before
+publishing, exactly as a real production pipeline should work.
 
-1. **Script** — write (or generate) a dramatic, story-first narration
-   script in Devanagari Hindi, with emotion tags such as `[dramatic]`,
-   `[tense]`, `[intrigue]`, `[realization]`, `[confident]` as delivery
-   directions. See `scripts-examples/` and `docs/`.
-2. **Voice** — synthesize narration with Google Gemini TTS (voice
-   **Orus**, `hi-IN`) using `tools/gemini_tts.py`. Requests are chunked
-   (~3 per reel) so three reels a day fit inside the Gemini free-tier
-   daily cap.
-3. **Animation** — render with one of two code-based engines (below).
-   Every frame is drawn by code, so the look is identical in every video
-   and any shot can be refined and re-rendered cheaply.
-4. **Sound** — music bed, ambience and sound effects are mixed under the
-   voice by the ToonKit engine (122 recorded effects + 58 synthesized
-   recipes are bundled).
+![Stack](https://img.shields.io/badge/Node.js-20-green) ![Express](https://img.shields.io/badge/Express-4-lightgrey) ![FFmpeg](https://img.shields.io/badge/FFmpeg-render-blue) ![Docker](https://img.shields.io/badge/Docker-ready-blue)
 
-## Features
+## Features — the 10 studio sections
 
-- **Two rendering engines**
-  - **Remotion** (`remotion/`) — React/TypeScript compositions with
-    GSAP-style animation, Three.js 3D scenes (`@remotion/three`),
-    dark-navy identity, English top pill labels, Hindi subtitle pill,
-    character expressions, moving dissolves and continuous camera moves.
-    Includes the phone-listening, train-delay, delete-reel and Day-2
-    compositions.
-  - **ToonKit** (`toonkit/`) — a Python engine that renders flat
-    bean-head characters acting in a cel-shaded 3D world with ink
-    outlines, gliding cameras, one-or-two-word pop captions, music and
-    sound effects at 1080×1920 / 30 fps. Includes sets, props, cast,
-    effects, inserts, a style bible and a worked 1-minute demo film.
-- **Story-first script format** — hook shown mid-action in the first
-  frame, escalation, a “Wait…?” beat, twist, an everyday-analogy
-  explanation, biggest visual in the final seconds, no CTA outro.
-  Emotion tags double as TTS delivery directions.
-- **Quota-friendly voice pipeline** — narration is requested in ~3
-  chunks of 20–25 s instead of per line, so 3 reels/day ≈ 9 requests,
-  inside the ~10/day Gemini free-tier cap, with a spare for retakes.
-- **A 90-topic, 30-day content system** — `docs/topic-calendar-30days.md`
-  (3 reels/day across six rotating themes) and
-  `docs/production-system.md`.
+1. **Dashboard** — project stats, pipeline status, recent projects.
+2. **Discover Topics** — built-in idea generator across 7 themes (UPI &
+   Payments, Phone Secrets, Internet & Apps, Bank & Security, Daily Science,
+   How Things Work, Fitness & Exercise). With a Gemini key configured, AI
+   generates fresh hook-style ideas per niche; without one it falls back to
+   templates gracefully.
+3. **Script Generator** — story-first scripts (hook mid-action →
+   escalation → twist → analogy explanation → reflective closing, no CTA
+   outro) with emotion tags (`[dramatic]`, `[tense]`, `[intrigue]`,
+   `[realization]`, `[confident]`) as voice-delivery directions. Hindi and
+   English; template-based offline, Gemini-enhanced when a key is present.
+4. **Scene Planner** — splits the script into scenes, each with a visual
+   keyframe prompt, on-screen text and duration.
+5. **Video Generation** — scene keyframe prompts + generation queue behind a
+   **manual approval gate** (nothing expensive runs without approval).
+6. **Voiceover Studio** — Hindi/English narration via Gemini TTS
+   (`gemini-2.5-flash-preview-tts`), voice **Orus** by default, chunked into
+   ~3 requests per video to respect free-tier quotas, with an explicit
+   single-male-narrator direction for voice consistency.
+7. **Video Editor** — scene timeline, subtitle editor, render settings
+   (9:16 1080×1920 default, also 16:9 and 1:1).
+8. **Completed Videos** — rendered MP4 list with in-browser preview and
+   download. Rendering is real: FFmpeg builds animated scene cards with
+   burned-in subtitles and mixes the voiceover (H.264 + AAC, faststart).
+9. **Publishing** — ready-to-post packages for YouTube Shorts, Instagram
+   Reels and Facebook Reels (title, caption, hashtags) behind an approval
+   gate, with manual-posting instructions. No fake auto-posting.
+10. **Settings** — API key status (configured or not — the key itself is
+    never displayed), defaults for language/format/voice, approval toggles.
 
-## Repository layout
+**Fitness mode:** topics containing workout/exercise keywords (or created in
+fitness mode) get exercise-plan scripts — chest, full-body and belly-fat
+routines with per-exercise cues and timings — rendered the same way.
+
+## Architecture
 
 ```
-.
-├── remotion/            # Remotion engine: compositions in src/
-│   ├── src/             #   PhoneListeningReel, TrainLateReel, DeleteReel, Day2Reels, scenes/
-│   └── package.json
-├── toonkit/             # ToonKit engine (Python, by TechCM — see Credits)
-│   ├── scripts/         #   toonkit/ engine, doctor.py, new_film.py, align.py
-│   ├── references/      #   style bible, shot craft, engine & sound guides
-│   ├── examples/        #   demo_film.py ("The Cobra Effect") + script
-│   └── assets/          #   fonts.json, sfx.json (bundled as text)
-├── tools/
-│   └── gemini_tts.py    # Gemini TTS narration CLI (stdlib only)
-├── docs/                # production system, style research, topic calendar
-├── scripts-examples/    # real narration scripts with emotion tags
+fully-automated-ai-video-studio/
+├── server.js          Express API + JSON-file storage + approval gates
+├── lib/
+│   ├── templates.js   Offline topics/scripts/scenes/publishing (+ fitness)
+│   ├── gemini.js      Gemini ideas/scripts + chunked TTS voiceover
+│   └── render.js      FFmpeg scene-card renderer (MP4, H.264+AAC)
+├── public/            Vanilla JS frontend (no build step)
+│   ├── index.html     10-section studio UI
+│   ├── app.js
+│   └── style.css
+├── data/              Runtime: projects.json (created automatically)
+├── output/            Runtime: voiceovers + rendered MP4s
 ├── Dockerfile
-└── README.md
+└── package.json       One runtime dependency: express
 ```
 
 ## Quick start
 
-### With Docker (recommended)
+### Docker (recommended)
 
 ```bash
-docker build -t ai-video-generator .
-docker run --rm ai-video-generator            # environment check (doctor)
-
-# Render the bundled ToonKit demo (no API key needed):
-docker run --rm -v "$PWD/out:/app/out" ai-video-generator \
-  sh -c "cd toonkit/examples && python3 demo_film.py all --out /app/out/demo.mp4"
-
-# Generate narration (needs a Gemini API key):
-docker run --rm -e GEMINI_API_KEY -v "$PWD/out:/app/out" ai-video-generator \
-  python3 tools/gemini_tts.py scripts-examples/script-train-late.md \
-  --out /app/out/voice.wav
+docker build -t ai-video-studio .
+docker run -p 3000:3000 -e GEMINI_API_KEY=your_key_here ai-video-studio
 ```
 
-### Locally
+Open http://localhost:3000
 
-Requirements: Python 3.10+, Node.js 20, FFmpeg, Cairo/Pango system
-libraries and fonts (for ToonKit), and a Gemini API key for voice.
+### Local
+
+Requirements: Node.js 20+ and FFmpeg on your PATH.
 
 ```bash
-# ToonKit engine
-pip install numpy pycairo
-python3 toonkit/scripts/doctor.py        # verifies the environment
-cd toonkit/examples
-python3 demo_film.py check               # shot/timing sanity check
-python3 demo_film.py all --out demo.mp4  # full 1080×1920 render
-
-# Remotion engine
-cd remotion
 npm install
-npm run studio                           # preview compositions
-npx remotion render src/index.ts PhoneListeningReel out/phone-listening.mp4 \
-  --codec h264 --crf 20
+npm start
 ```
 
-## Usage
-
-### 1. Generate the voiceover
-
-```bash
-export GEMINI_API_KEY="your-key-from-google-ai-studio"
-python3 tools/gemini_tts.py scripts-examples/script-phone-listening-demo.md \
-  --out voice.wav
-python3 tools/gemini_tts.py scripts-examples/script-train-late.md --dry-run
-```
-
-`--dry-run` prints the planned chunks (style + word count) without
-calling the API. Options: `--voice` (default `Orus`), `--language`
-(default `hi-IN`), `--model` (default `gemini-2.5-flash-preview-tts`),
-`--chunks` (default `3`), `--out voice.mp3` (converted with FFmpeg).
-
-### 2. Render a reel
-
-- **ToonKit:** copy `toonkit/examples/demo_film.py` as the structure for
-  your film, put `voice.mp3` + `script.txt` beside it, align timing with
-  `python3 toonkit/scripts/align.py voice.mp3 script.txt --out timing.json`,
-  then `python3 your_film.py all --out final.mp4`. See
-  `toonkit/references/engine.md` and `toonkit/SKILL.md`.
-- **Remotion:** add a composition under `remotion/src/`, register it in
-  `Root.tsx`, and render with the Remotion CLI as shown above.
+Open http://localhost:3000 — the studio runs fully offline in template
+mode; add a Gemini key (below) to enable AI ideas/scripts and voiceover.
 
 ## Environment variables
 
-| Variable | Required for | Notes |
+Set these in your shell or your hosting provider's environment settings.
+**This repository intentionally contains no env file of any kind — never
+commit a real key to git.**
+
+| Variable | Required | Purpose |
 |---|---|---|
-| `GEMINI_API_KEY` | Voice generation | Create one in [Google AI Studio](https://aistudio.google.com/apikey). Never commit it; pass it via the environment or Docker `-e`. |
+| `GEMINI_API_KEY` | No | Google AI Studio key enabling Gemini topic ideas, script enhancement and TTS voiceover. Get one at https://aistudio.google.com. Without it, the studio runs in offline template mode (voiceover generation disabled). |
+| `PORT` | No | Port to listen on (default `3000`). |
+| `GEMINI_TEXT_MODEL` | No | Override the text model (default `gemini-2.5-flash`). |
+| `GEMINI_TTS_MODEL` | No | Override the TTS model (default `gemini-2.5-flash-preview-tts`). |
+| `FONT_FILE` | No | Path to a TTF font for scene cards/subtitles (defaults to DejaVu Sans Bold when present). |
 
-No other secrets are needed. Rendering itself runs fully offline:
-fonts and sound effects are bundled in `toonkit/assets/`.
+The key is read from the environment only: it is never stored in the
+database, never logged, and never sent to the browser (Settings shows
+configured/not-configured status only).
 
-## Limitations (honest ones)
+## API overview
 
-- **TTS quota:** the Gemini free tier allows roughly **10 TTS
-  requests/day**. The chunked pipeline (~3 requests/reel) is designed
-  around this; heavy retakes will hit the cap.
-- **Captions:** the ToonKit engine draws captions in **Roman letters
-  only**. Devanagari narration therefore uses Roman-Hindi captions (or
-  captions off). The Remotion engine renders Devanagari subtitle pills.
-- **Render time:** roughly **2–5 minutes of rendering per minute of
-  video** at full 1080×1920 on a small machine (`--fast` drafts at
-  720×1280). Remotion renders are similar.
-- **Look:** a clean cel-shaded toon world built from simple shapes, in
-  the same family as the famous channels in this genre — simpler than
-  hand-built 3D scenes, and deliberately not a copy of any of them.
-- **Timing sync:** shot/caption timing inside a TTS chunk is
-  proportional to word count, not Whisper word-timed (a planned upgrade).
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/dashboard` | Stats + recent projects |
+| `GET /api/topics?theme=&ai=1` | Topic ideas (templates or Gemini) |
+| `POST /api/projects` | Create project `{topic, mode, language}` |
+| `POST /api/projects/:id/script` | Generate script |
+| `POST /api/projects/:id/scenes` | Plan scenes |
+| `POST /api/projects/:id/generation/approve` | Approve expensive generation |
+| `POST /api/projects/:id/generation` | Build keyframe prompt queue (403 until approved) |
+| `POST /api/projects/:id/voiceover` | Generate Gemini TTS voiceover |
+| `PUT /api/projects/:id/subtitles` | Edit subtitles |
+| `POST /api/projects/:id/render` | Render MP4 `{format}` |
+| `GET /api/videos` | Completed videos |
+| `POST /api/projects/:id/publishing` | Prepare platform packages |
+| `POST /api/projects/:id/publishing/approve` | Approve a platform package |
+| `GET/PUT /api/settings` | Defaults + approval toggles + key status |
+
+## Honest limitations
+
+- **No Muse video-generation API:** there is no public API for the hosted
+  studio's video model, so this standalone version generates scene
+  **keyframe prompts** for your AI image/video tool of choice, and its
+  built-in export is a narrated, subtitled FFmpeg scene-card render — a real
+  playable MP4, not AI-generated motion footage.
+- **Publishing is package-prep + manual post:** the studio prepares and
+  approval-gates title/caption/hashtags; you download the MP4 and post from
+  each platform's app. It does not fake auto-posting.
+- **TTS quota:** Gemini TTS free tier allows roughly 10 requests/day.
+  Voiceover is chunked to ~3 requests per video (≈3 videos/day) and quota
+  errors are reported clearly instead of retried blindly.
+- **Storage** is a JSON file — perfect for a personal studio, not a
+  multi-user SaaS. Mount volumes over `data/` and `output/` in Docker to
+  persist projects and renders.
 
 ## Credits
 
-- **ToonKit engine** (`toonkit/`): the *Toon Shorts* skill created by
-  **TechCM**, MIT-licensed — see `toonkit/LICENSE.txt`,
-  `toonkit/TOON-SHORTS-README.md` and `toonkit/references/credits.md`.
-  Bundled fonts and sounds carry their own licences in
-  `toonkit/licenses/`.
-- **Format research:** the story structure and motion patterns were
-  studied from the Ricks Clips (@RicksClips3000) format — patterns only
-  (pace, structure, framing); no creator's stories, characters, shots or
-  lines are copied. See `docs/rickclips-style-notes.md`.
-- Built with [Remotion](https://www.remotion.dev/),
-  [Three.js](https://threejs.org/) and Google Gemini TTS.
+Built by [Hirendra Kumar Chaurasiya](https://hirendra.dev) for the
+[@indieexplainer](https://www.instagram.com/indieexplainer) Hindi explainer
+channel. Script format inspired by story-first short-form patterns
+popularised by Ricks Clips. Powered by Node.js, Express, FFmpeg and Google
+Gemini.
 
 ## Licence
 
-The ToonKit engine and its bundled assets keep their original licences
-(MIT for the engine; see `toonkit/LICENSE.txt` and `toonkit/licenses/`).
-The remaining code, scripts and docs in this repository are provided
-for the @indieexplainer production workflow — add your own licence here
-before redistributing.
+MIT

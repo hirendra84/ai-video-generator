@@ -1,11 +1,7 @@
 node_modules/
-out/
-__pycache__/
-*.pyc
-*.mp4
-*.mp3
-*.wav
-*.jpg
-*.png
+data/
+output/
 .env
+.env.*
+*.log
 .DS_Store
