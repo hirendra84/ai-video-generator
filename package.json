@@ -1,1 +1,18 @@
-{"dependencies":{"express":"^4.19.2"},"description":"Fully Automated AI Video Production Studio — topic research, script generation, scene planning, AI video generation queue, voiceover, editing, subtitles, export and publishing preparation for YouTube Shorts, Instagram Reels and Facebook Reels.","engines":{"node":">=20"},"license":"MIT","main":"server.js","name":"fully-automated-ai-video-production-studio","scripts":{"check":"node --check server.js && node --check lib/gemini.js && node --check lib/render.js && node --check lib/templates.js && node --check public/app.js","start":"node server.js"},"type":"commonjs","version":"1.0.0"}
+{
+  "dependencies": {
+    "express": "^4.19.2"
+  },
+  "description": "Fully Automated AI Video Production Studio \u2014 type an idea, any LLM API key (Gemini/OpenAI/Anthropic/Groq/OpenRouter/xAI/DeepSeek), automated pipeline with human review at every stage, voiceover, MP4 render, AI SEO and direct publishing to YouTube, Instagram and Facebook.",
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "main": "server.js",
+  "name": "fully-automated-ai-video-production-studio",
+  "scripts": {
+    "check": "node --check server.js && node --check lib/llm.js && node --check lib/social.js && node --check lib/gemini.js && node --check lib/render.js && node --check lib/templates.js && node --check public/app.js && node --check api/index.js",
+    "start": "node server.js"
+  },
+  "type": "commonjs",
+  "version": "2.0.0"
+}

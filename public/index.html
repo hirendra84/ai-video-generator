@@ -3,158 +3,681 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Fully Automated AI Video Production Studio</title>
+<title>AI Video Production Studio — Prompt to Published Video</title>
+<meta name="description" content="Turn one prompt into a scripted, narrated, rendered and SEO-ready short video. Bring your own API key from any major AI provider, review every stage, publish direct.">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div class="layout">
   <aside class="sidebar">
-    <div class="brand">🎬 AI Video<br>Production Studio</div>
+    <div class="brand">
+      <img src="https://img.icons8.com/fluency/96/clapperboard.png" alt="">
+      <div>
+        <div class="brand-name">AI Video Studio</div>
+        <div class="brand-sub">Prompt to published video</div>
+      </div>
+    </div>
     <nav id="nav">
-      <button data-section="dashboard" class="active">📊 Dashboard</button>
-      <button data-section="topics">🔍 Discover Topics</button>
-      <button data-section="script">✍️ Script Generator</button>
-      <button data-section="scenes">🎞️ Scene Planner</button>
-      <button data-section="generation">🤖 Video Generation</button>
-      <button data-section="voiceover">🎙️ Voiceover Studio</button>
-      <button data-section="editor">✂️ Video Editor</button>
-      <button data-section="videos">✅ Completed Videos</button>
-      <button data-section="publishing">🚀 Publishing</button>
-      <button data-section="settings">⚙️ Settings</button>
+      <button data-section="home" class="active"><img src="https://img.icons8.com/fluency/96/home.png" alt="">Home</button>
+      <button data-section="quick"><img src="https://img.icons8.com/fluency/96/sparkles.png" alt="">Quick Generate</button>
+      <button data-section="guide"><img src="https://img.icons8.com/fluency/96/book.png" alt="">Guide</button>
+      <div class="nav-label">Manual studio</div>
+      <button data-section="dashboard"><img src="https://img.icons8.com/fluency/96/dashboard.png" alt="">Dashboard</button>
+      <button data-section="topics"><img src="https://img.icons8.com/fluency/96/search.png" alt="">Discover Topics</button>
+      <button data-section="script"><img src="https://img.icons8.com/fluency/96/pen.png" alt="">Script Generator</button>
+      <button data-section="scenes"><img src="https://img.icons8.com/fluency/96/clapperboard.png" alt="">Scene Planner</button>
+      <button data-section="generation"><img src="https://img.icons8.com/fluency/96/robot.png" alt="">Video Generation</button>
+      <button data-section="voiceover"><img src="https://img.icons8.com/fluency/96/microphone.png" alt="">Voiceover Studio</button>
+      <button data-section="editor"><img src="https://img.icons8.com/fluency/96/cut.png" alt="">Video Editor</button>
+      <button data-section="videos"><img src="https://img.icons8.com/fluency/96/film-reel.png" alt="">Completed Videos</button>
+      <button data-section="publishing"><img src="https://img.icons8.com/fluency/96/rocket.png" alt="">Publishing</button>
+      <div class="nav-label">Account</div>
+      <button data-section="settings"><img src="https://img.icons8.com/fluency/96/settings.png" alt="">Settings &amp; API Keys</button>
     </nav>
-    <button id="keyStatusBtn" class="key-status" title="Bring your own Gemini API key">🔑 <span id="keyStatusText">No API key — add yours</span></button>
+    <button id="keyStatusBtn" class="key-status" title="Manage your API keys in Settings">
+      <img src="https://img.icons8.com/fluency/96/key.png" alt="">
+      <span class="dot" id="keyStatusDot"></span>
+      <span id="keyStatusText">No API key — add yours</span>
+    </button>
     <div class="project-picker">
-      <label>Current project</label>
+      <label for="projectSelect">Current project</label>
       <select id="projectSelect"><option value="">— none —</option></select>
       <button id="newProjectBtn" class="primary">+ New project</button>
     </div>
+    <div class="sidebar-credit">Icons by <a href="https://icons8.com" target="_blank" rel="noopener">Icons8</a></div>
   </aside>
 
   <main>
-    <section id="section-dashboard" class="panel active">
-      <h1>Dashboard</h1>
-      <div class="cards" id="dashCards"></div>
-      <h2>Recent projects</h2>
-      <div id="recentProjects"></div>
+    <!-- ================= HOME ================= -->
+    <section id="section-home" class="panel active">
+      <div class="hero">
+        <img class="hero-icon" src="https://img.icons8.com/fluency/96/video.png" alt="">
+        <h1>One prompt. <span class="grad-text">A finished video.</span></h1>
+        <p>Describe your idea and the studio writes the script, plans the scenes, records the
+        voiceover, renders the MP4 and prepares SEO for every platform — pausing at each stage
+        so you stay in control. Bring your own API key from any major AI provider.</p>
+        <div class="hero-ctas">
+          <button class="primary large" data-goto="quick"><img src="https://img.icons8.com/fluency/96/sparkles.png" alt="">Quick Generate</button>
+          <button class="large" data-goto="guide"><img src="https://img.icons8.com/fluency/96/book.png" alt="">Read the Guide</button>
+        </div>
+        <div class="provider-row" aria-label="Supported AI providers">
+          <span class="provider-badge"><img src="https://img.icons8.com/fluency/96/sparkles.png" alt="">Gemini</span>
+          <span class="provider-badge"><img src="https://img.icons8.com/fluency/96/brain.png" alt="">OpenAI</span>
+          <span class="provider-badge"><img src="https://img.icons8.com/fluency/96/artificial-intelligence.png" alt="">Anthropic</span>
+          <span class="provider-badge"><img src="https://img.icons8.com/fluency/96/chip.png" alt="">Groq</span>
+          <span class="provider-badge"><img src="https://img.icons8.com/fluency/96/layers.png" alt="">OpenRouter</span>
+          <span class="provider-badge"><img src="https://img.icons8.com/fluency/96/rocket.png" alt="">xAI</span>
+          <span class="provider-badge"><img src="https://img.icons8.com/fluency/96/search.png" alt="">DeepSeek</span>
+        </div>
+      </div>
+
+      <h2>Everything in one studio</h2>
+      <div class="feature-grid">
+        <div class="card">
+          <img class="card-icon" src="https://img.icons8.com/fluency/96/key.png" alt="">
+          <h3>Any LLM, your key</h3>
+          <p>Bring your own key from Gemini, OpenAI, Anthropic, Groq, OpenRouter, xAI or DeepSeek.
+          The provider is detected automatically, you pick the model, and your key never leaves
+          this browser except with your own requests.</p>
+        </div>
+        <div class="card">
+          <img class="card-icon" src="https://img.icons8.com/fluency/96/robot.png" alt="">
+          <h3>Full automation, human review</h3>
+          <p>Topic, script, scenes, voiceover, render and SEO run as one pipeline. Review, edit or
+          regenerate each stage before it moves on — or switch on auto-approve and let it fly.</p>
+        </div>
+        <div class="card">
+          <img class="card-icon" src="https://img.icons8.com/fluency/96/microphone.png" alt="">
+          <h3>Natural voiceover</h3>
+          <p>Hindi and English narration with expressive voices, emotion-tagged scripts and
+          subtitles burned into the final render in the style you choose.</p>
+        </div>
+        <div class="card">
+          <img class="card-icon" src="https://img.icons8.com/fluency/96/target.png" alt="">
+          <h3>SEO + direct publishing</h3>
+          <p>Platform-tuned titles, descriptions, tags and hashtags for YouTube, Instagram and
+          Facebook — then publish directly with your connected accounts, or download a ready-to-post package.</p>
+        </div>
+        <div class="card">
+          <img class="card-icon" src="https://img.icons8.com/fluency/96/camera.png" alt="">
+          <h3>Every format</h3>
+          <p>9:16 vertical for Shorts and Reels, 16:9 landscape for YouTube, 1:1 square for feeds.
+          Duration, scene count, tone and creativity are all yours to tune.</p>
+        </div>
+        <div class="card">
+          <img class="card-icon" src="https://img.icons8.com/fluency/96/trophy.png" alt="">
+          <h3>Specialist modes</h3>
+          <p>Explainer, fitness coaching, story, tutorial and motivational modes shape the script
+          structure, pacing and on-screen text for the kind of video you are making.</p>
+        </div>
+      </div>
+
+      <h2>How it works</h2>
+      <div class="steps">
+        <div class="card step-card">
+          <span class="step-num">1</span>
+          <img class="card-icon" src="https://img.icons8.com/fluency/96/key.png" alt="">
+          <h3>Add your API key</h3>
+          <p>Paste a key from any supported provider in Settings. Most offer a free tier to start.</p>
+        </div>
+        <div class="card step-card">
+          <span class="step-num">2</span>
+          <img class="card-icon" src="https://img.icons8.com/fluency/96/idea.png" alt="">
+          <h3>Describe your video</h3>
+          <p>One prompt plus language, format, duration and style in Quick Generate.</p>
+        </div>
+        <div class="card step-card">
+          <span class="step-num">3</span>
+          <img class="card-icon" src="https://img.icons8.com/fluency/96/edit.png" alt="">
+          <h3>Review each stage</h3>
+          <p>Approve, edit inline or regenerate the topic, script, scenes, voice and SEO.</p>
+        </div>
+        <div class="card step-card">
+          <span class="step-num">4</span>
+          <img class="card-icon" src="https://img.icons8.com/fluency/96/share.png" alt="">
+          <h3>Publish everywhere</h3>
+          <p>Download the MP4 or publish straight to YouTube, Instagram and Facebook.</p>
+        </div>
+      </div>
     </section>
 
+    <!-- ================= QUICK GENERATE ================= -->
+    <section id="section-quick" class="panel">
+      <div class="page-head">
+        <img src="https://img.icons8.com/fluency/96/sparkles.png" alt="">
+        <div>
+          <h1>Quick Generate</h1>
+          <p class="hint" style="margin-bottom:0">One prompt runs the whole pipeline — topic, script, scenes,
+          voiceover, render and SEO — with a review checkpoint at every stage.</p>
+        </div>
+      </div>
+
+      <div class="glass prompt-box" id="quickForm">
+        <label class="field" for="qPrompt"><span>Your idea</span></label>
+        <textarea id="qPrompt" placeholder="What do you want to generate? e.g. Why does your phone battery drain faster in winter? Explain it simply in Hindi with a surprising twist."></textarea>
+        <div class="options-grid">
+          <label class="field"><span>Language</span>
+            <select id="qLanguage"><option value="hi">Hindi</option><option value="en">English</option></select>
+          </label>
+          <label class="field"><span>Format</span>
+            <span class="segmented" id="qFormat">
+              <button type="button" data-value="9:16" class="active">9:16</button>
+              <button type="button" data-value="16:9">16:9</button>
+              <button type="button" data-value="1:1">1:1</button>
+            </span>
+          </label>
+          <label class="field"><span>Duration <output id="qDurationOut">60s</output></span>
+            <input type="range" id="qDuration" min="15" max="180" step="5" value="60">
+          </label>
+          <label class="field"><span>Mode / style</span>
+            <select id="qMode" data-options="mode"></select>
+          </label>
+          <label class="field"><span>Tone</span>
+            <select id="qTone" data-options="tone"></select>
+          </label>
+          <label class="field"><span>Creativity <output id="qCreativityOut">0.7</output></span>
+            <input type="range" id="qCreativity" min="0" max="1" step="0.1" value="0.7">
+          </label>
+          <label class="field"><span>Scene count</span>
+            <input type="number" id="qSceneCount" min="3" max="30" value="8">
+          </label>
+          <label class="field"><span>Voice</span>
+            <select id="qVoice" data-options="voice"></select>
+          </label>
+          <label class="field"><span>Subtitle style</span>
+            <select id="qSubtitleStyle" data-options="subtitle"></select>
+          </label>
+        </div>
+        <div class="quick-actions">
+          <label class="switch">
+            <input type="checkbox" id="qAutoApprove">
+            <span class="track"></span>
+            <span>Auto-approve all stages
+              <small>Skip the review checkpoints and run straight through.</small>
+            </span>
+          </label>
+          <button id="qStartBtn" class="primary large"><img src="https://img.icons8.com/fluency/96/rocket.png" alt="">Start generating</button>
+        </div>
+      </div>
+
+      <div id="qRun" hidden>
+        <div class="stepper" id="qStepper"></div>
+        <div id="qStagePanel"></div>
+        <div id="qFinal"></div>
+      </div>
+    </section>
+
+    <!-- ================= GUIDE ================= -->
+    <section id="section-guide" class="panel">
+      <div class="page-head">
+        <img src="https://img.icons8.com/fluency/96/book.png" alt="">
+        <div>
+          <h1>Guide</h1>
+          <p class="hint" style="margin-bottom:0">From zero to a published video in six steps. No account with us,
+          no lock-in — your keys, your channels, your content.</p>
+        </div>
+      </div>
+
+      <div class="glass guide-step">
+        <div class="guide-icon"><img src="https://img.icons8.com/fluency/96/key.png" alt=""><span class="step-num">1</span></div>
+        <div class="guide-body">
+          <h3>Add any LLM API key</h3>
+          <p>The studio runs on <strong>your own API key</strong> (BYOK), so you control the provider, the model
+          and the cost. Paste a key in <a href="#" data-goto="settings">Settings</a> and the provider is
+          detected from the key format automatically. Where to get a key:</p>
+          <table class="key-table">
+            <tr><th>Provider</th><th>Key looks like</th><th>Get a key</th></tr>
+            <tr><td>Google Gemini</td><td><code>AIza…</code> or <code>AQ.…</code></td>
+              <td><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (free tier)</td></tr>
+            <tr><td>OpenAI</td><td><code>sk-…</code> / <code>sk-proj-…</code></td>
+              <td><a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">platform.openai.com/api-keys</a></td></tr>
+            <tr><td>Anthropic</td><td><code>sk-ant-…</code></td>
+              <td><a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a></td></tr>
+            <tr><td>Groq</td><td><code>gsk_…</code></td>
+              <td><a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a> (free tier)</td></tr>
+            <tr><td>OpenRouter</td><td><code>sk-or-…</code></td>
+              <td><a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a> (many models, one key)</td></tr>
+            <tr><td>xAI</td><td><code>xai-…</code></td>
+              <td><a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a></td></tr>
+            <tr><td>DeepSeek</td><td><code>sk-…</code></td>
+              <td><a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">platform.deepseek.com</a></td></tr>
+          </table>
+          <p>DeepSeek keys look identical to OpenAI keys, so if you use DeepSeek, pick it manually in the
+          provider dropdown. Voiceover needs a TTS-capable key (Gemini or OpenAI) — you can add a separate
+          TTS key in Settings if your main provider does not do speech.</p>
+          <div class="callout info"><img src="https://img.icons8.com/fluency/96/lock.png" alt="">
+            <span>Your keys are stored <strong>only in this browser</strong> (localStorage) and sent only with
+            your own generation requests. They are never saved on the server or shared with other users.</span></div>
+        </div>
+      </div>
+
+      <div class="glass guide-step">
+        <div class="guide-icon"><img src="https://img.icons8.com/fluency/96/sparkles.png" alt=""><span class="step-num">2</span></div>
+        <div class="guide-body">
+          <h3>Quick Generate</h3>
+          <p>Open <a href="#" data-goto="quick">Quick Generate</a>, describe the video in one or two sentences,
+          and set language, format, duration, mode, tone, creativity, scene count, voice and subtitle style.
+          A specific prompt beats a vague one: name the audience, the angle and the twist you want.</p>
+          <ul>
+            <li><strong>9:16</strong> for Shorts/Reels, <strong>16:9</strong> for YouTube, <strong>1:1</strong> for square feeds.</li>
+            <li><strong>60–75 seconds</strong> is the sweet spot for explainer shorts; raise scene count for faster cuts.</li>
+            <li>Higher <strong>creativity</strong> means wilder hooks; lower means safer, more factual scripts.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="glass guide-step">
+        <div class="guide-icon"><img src="https://img.icons8.com/fluency/96/checkmark.png" alt=""><span class="step-num">3</span></div>
+        <div class="guide-body">
+          <h3>Review each stage</h3>
+          <p>The pipeline pauses after <strong>Topic, Script, Scenes, Voiceover, Render and SEO</strong>.
+          At each checkpoint you can <strong>approve and continue</strong>, <strong>edit inline</strong>
+          (topic text, script sections, scene fields, SEO fields) or <strong>regenerate</strong> just that
+          stage. If a stage fails — for example voiceover without a TTS key — you can retry or skip it and
+          keep going. Turn on <strong>Auto-approve</strong> when you trust the setup and want hands-free runs.</p>
+        </div>
+      </div>
+
+      <div class="glass guide-step">
+        <div class="guide-icon"><img src="https://img.icons8.com/fluency/96/layers.png" alt=""><span class="step-num">4</span></div>
+        <div class="guide-body">
+          <h3>Customize in manual mode</h3>
+          <p>Every stage also has its own page in the Manual studio sidebar: discover topics by theme,
+          tune script tone and creativity, set scene count, pick a voice, edit subtitles and format in the
+          editor, and re-render as often as you like. Manual mode works on the <strong>current project</strong>
+          selected in the sidebar, so you can pick up any Quick Generate project and refine it.</p>
+        </div>
+      </div>
+
+      <div class="glass guide-step">
+        <div class="guide-icon"><img src="https://img.icons8.com/fluency/96/link.png" alt=""><span class="step-num">5</span></div>
+        <div class="guide-body">
+          <h3>Connect YouTube, Instagram and Facebook</h3>
+          <p>Add your tokens in <a href="#" data-goto="settings">Settings, Social connections</a>. They are
+          stored only in this browser, like your API keys.</p>
+          <ul>
+            <li><strong>YouTube:</strong> create a project in Google Cloud Console, enable the YouTube Data API v3,
+            and generate an OAuth 2.0 access token with the <code>youtube.upload</code> scope for your channel.</li>
+            <li><strong>Instagram:</strong> you need a Business or Creator account linked to a Facebook Page, a Meta
+            app, and a long-lived access token with <code>instagram_content_publish</code>, plus your Instagram user ID.
+            Instagram fetches the video from a public URL, so the render must be reachable online.</li>
+            <li><strong>Facebook:</strong> create a Meta app and generate a Page access token with
+            <code>pages_manage_posts</code> / <code>pages_read_engagement</code>, plus your Page ID.</li>
+          </ul>
+          <div class="callout"><img src="https://img.icons8.com/fluency/96/question-mark.png" alt="">
+            <span><strong>Honest limits:</strong> Meta and Google require app review / API audits before an app can
+            publish for the general public. With your own app in development mode you can usually publish to
+            <em>your own</em> accounts right away; publishing for other people needs their review approval.
+            If direct publishing is blocked, the studio always offers a download + ready-to-post package instead.</span></div>
+        </div>
+      </div>
+
+      <div class="glass guide-step">
+        <div class="guide-icon"><img src="https://img.icons8.com/fluency/96/rocket.png" alt=""><span class="step-num">6</span></div>
+        <div class="guide-body">
+          <h3>Publish + SEO tips</h3>
+          <p>The SEO stage writes a title, description, tags and hashtags per platform. Edit them before
+          publishing — a human tweak to the first three words of a title is worth a lot.</p>
+          <ul>
+            <li>Front-load the keyword or curiosity gap in the <strong>title</strong>; keep Shorts titles under ~50 characters.</li>
+            <li>Use <strong>3–5 focused hashtags</strong> on Instagram/Facebook, not thirty generic ones.</li>
+            <li>On YouTube, repeat your main keyword naturally in the first two lines of the <strong>description</strong>.</li>
+            <li>Publish when your audience is awake, then reply to early comments — engagement in the first hour matters.</li>
+          </ul>
+          <button class="primary" data-goto="quick"><img src="https://img.icons8.com/fluency/96/sparkles.png" alt="">Start your first video</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= DASHBOARD ================= -->
+    <section id="section-dashboard" class="panel">
+      <div class="page-head">
+        <img src="https://img.icons8.com/fluency/96/dashboard.png" alt="">
+        <div><h1>Dashboard</h1><p class="hint" style="margin-bottom:0">Your studio at a glance.</p></div>
+      </div>
+      <div class="cards" id="dashCards" style="margin-top:20px"></div>
+      <div class="row" style="margin-top:20px">
+        <button class="primary" data-goto="quick"><img src="https://img.icons8.com/fluency/96/sparkles.png" alt="">Quick Generate</button>
+        <button data-goto="topics"><img src="https://img.icons8.com/fluency/96/idea.png" alt="">Discover topics</button>
+        <button data-goto="settings"><img src="https://img.icons8.com/fluency/96/key.png" alt="">API keys</button>
+      </div>
+      <h2>Recent projects</h2>
+      <div id="recentProjects" class="list"></div>
+    </section>
+
+    <!-- ================= TOPICS ================= -->
     <section id="section-topics" class="panel">
-      <h1>Discover Topics</h1>
-      <p class="hint">Pick a theme, or generate AI ideas with your own Gemini key (add it in Settings). Click an idea to start a project.</p>
-      <div class="row">
-        <select id="themeSelect"></select>
-        <button id="loadTopicsBtn">Load ideas</button>
-        <button id="aiTopicsBtn">✨ AI ideas (Gemini)</button>
+      <div class="page-head">
+        <img src="https://img.icons8.com/fluency/96/search.png" alt="">
+        <div>
+          <h1>Discover Topics</h1>
+          <p class="hint" style="margin-bottom:0">Pick a theme for curated ideas, or generate fresh AI ideas with
+          your own key. Click an idea to start a project from it.</p>
+        </div>
+      </div>
+      <div class="row" style="margin-top:20px">
+        <select id="themeSelect" aria-label="Theme"></select>
+        <button id="loadTopicsBtn"><img src="https://img.icons8.com/fluency/96/refresh.png" alt="">Load ideas</button>
+        <button id="aiTopicsBtn" class="primary"><img src="https://img.icons8.com/fluency/96/sparkles.png" alt="">AI ideas</button>
       </div>
       <div id="topicList" class="list"></div>
     </section>
 
+    <!-- ================= SCRIPT ================= -->
     <section id="section-script" class="panel">
-      <h1>Script Generator</h1>
-      <p class="hint">Story-first: hook → escalation → twist → explanation → closing question. Emotion tags guide the voice.</p>
-      <div class="row">
-        <button id="genScriptBtn" class="primary">Generate script</button>
-        <button id="saveScriptBtn">Save edits</button>
+      <div class="page-head">
+        <img src="https://img.icons8.com/fluency/96/pen.png" alt="">
+        <div>
+          <h1>Script Generator</h1>
+          <p class="hint" style="margin-bottom:0">Story-first structure: hook, escalation, twist, explanation,
+          closing question. Emotion tags in brackets guide the voice performance.</p>
+        </div>
+      </div>
+      <div class="glass" style="padding:20px;margin:20px 0">
+        <div class="options-grid" style="margin-top:0">
+          <label class="field"><span>Tone</span><select id="scriptTone" data-options="tone"></select></label>
+          <label class="field"><span>Creativity <output id="scriptCreativityOut">0.7</output></span>
+            <input type="range" id="scriptCreativity" min="0" max="1" step="0.1" value="0.7"></label>
+          <label class="field"><span>Language</span>
+            <select id="scriptLanguage"><option value="hi">Hindi</option><option value="en">English</option></select></label>
+        </div>
+        <div class="row" style="margin:18px 0 0">
+          <button id="genScriptBtn" class="primary"><img src="https://img.icons8.com/fluency/96/sparkles.png" alt="">Generate script</button>
+          <button id="saveScriptBtn"><img src="https://img.icons8.com/fluency/96/checkmark.png" alt="">Save edits</button>
+        </div>
       </div>
       <div id="scriptOut"></div>
     </section>
 
+    <!-- ================= SCENES ================= -->
     <section id="section-scenes" class="panel">
-      <h1>Scene Planner</h1>
-      <p class="hint">Splits the script into scenes with a visual prompt, on-screen text and duration.</p>
-      <button id="planScenesBtn" class="primary">Plan scenes</button>
+      <div class="page-head">
+        <img src="https://img.icons8.com/fluency/96/clapperboard.png" alt="">
+        <div>
+          <h1>Scene Planner</h1>
+          <p class="hint" style="margin-bottom:0">Splits the script into scenes with a visual prompt,
+          on-screen text, narration and duration. Every field is editable.</p>
+        </div>
+      </div>
+      <div class="row" style="margin-top:20px">
+        <label class="field" style="min-width:150px"><span>Scene count</span>
+          <input type="number" id="sceneCountInput" min="3" max="30" value="8"></label>
+        <button id="planScenesBtn" class="primary" style="align-self:flex-end"><img src="https://img.icons8.com/fluency/96/layers.png" alt="">Plan scenes</button>
+        <button id="saveScenesBtn" style="align-self:flex-end"><img src="https://img.icons8.com/fluency/96/checkmark.png" alt="">Save scene edits</button>
+      </div>
       <div id="scenesOut" class="list"></div>
     </section>
 
+    <!-- ================= GENERATION ================= -->
     <section id="section-generation" class="panel">
-      <h1>Video Generation</h1>
-      <p class="hint">Manual approval is required before expensive generation. Approving unlocks the scene keyframe prompt queue for your AI video tool.</p>
-      <div class="row">
-        <button id="approveGenBtn">✅ Approve generation</button>
-        <button id="queueGenBtn" class="primary">Build generation queue</button>
+      <div class="page-head">
+        <img src="https://img.icons8.com/fluency/96/robot.png" alt="">
+        <div>
+          <h1>Video Generation</h1>
+          <p class="hint" style="margin-bottom:0">Manual approval is required before expensive generation.
+          Approving unlocks the scene keyframe prompt queue for your AI video tool of choice.</p>
+        </div>
+      </div>
+      <div class="row" style="margin-top:20px">
+        <button id="approveGenBtn"><img src="https://img.icons8.com/fluency/96/checkmark.png" alt="">Approve generation</button>
+        <button id="queueGenBtn" class="primary"><img src="https://img.icons8.com/fluency/96/layers.png" alt="">Build generation queue</button>
       </div>
       <div id="generationOut"></div>
     </section>
 
+    <!-- ================= VOICEOVER ================= -->
     <section id="section-voiceover" class="panel">
-      <h1>Voiceover Studio</h1>
-      <p class="hint">Hindi / English narration with Gemini TTS (chunked into ~3 requests per video to respect free-tier quota).</p>
-      <div class="row">
-        <label>Voice
-          <select id="voiceSelect">
-            <option>Orus</option><option>Puck</option><option>Charon</option>
-            <option>Kore</option><option>Fenrir</option><option>Aoede</option>
-          </select>
-        </label>
-        <button id="genVoiceBtn" class="primary">Generate voiceover</button>
+      <div class="page-head">
+        <img src="https://img.icons8.com/fluency/96/microphone.png" alt="">
+        <div>
+          <h1>Voiceover Studio</h1>
+          <p class="hint" style="margin-bottom:0">Hindi / English narration, chunked into a few requests per
+          video to respect free-tier quotas. Gemini voices need a Gemini key; OpenAI voices need an OpenAI key
+          (main or TTS key in Settings).</p>
+        </div>
+      </div>
+      <div class="row" style="margin-top:20px">
+        <label class="field" style="min-width:230px"><span>Voice</span>
+          <select id="voiceSelect" data-options="voice"></select></label>
+        <button id="genVoiceBtn" class="primary" style="align-self:flex-end"><img src="https://img.icons8.com/fluency/96/audio-wave.png" alt="">Generate voiceover</button>
       </div>
       <div id="voiceOut"></div>
     </section>
 
+    <!-- ================= EDITOR ================= -->
     <section id="section-editor" class="panel">
-      <h1>Video Editor</h1>
-      <p class="hint">Edit subtitles, choose the format, and render a real MP4 (scene cards + subtitles + voiceover).</p>
-      <div class="row">
-        <label>Format
-          <select id="formatSelect">
-            <option value="9:16">9:16 vertical (1080×1920)</option>
-            <option value="16:9">16:9 landscape (1920×1080)</option>
-            <option value="1:1">1:1 square (1080×1080)</option>
-          </select>
-        </label>
-        <button id="saveSubsBtn">Save subtitles</button>
-        <button id="renderBtn" class="primary">🎬 Render MP4</button>
+      <div class="page-head">
+        <img src="https://img.icons8.com/fluency/96/cut.png" alt="">
+        <div>
+          <h1>Video Editor</h1>
+          <p class="hint" style="margin-bottom:0">Edit subtitles, choose format and subtitle style,
+          then render a real MP4 with scene cards, subtitles and voiceover.</p>
+        </div>
+      </div>
+      <div class="glass" style="padding:20px;margin:20px 0">
+        <div class="options-grid" style="margin-top:0">
+          <label class="field"><span>Format</span>
+            <select id="formatSelect">
+              <option value="9:16">9:16 vertical (1080x1920)</option>
+              <option value="16:9">16:9 landscape (1920x1080)</option>
+              <option value="1:1">1:1 square (1080x1080)</option>
+            </select></label>
+          <label class="field"><span>Subtitle style</span>
+            <select id="editorSubtitleStyle" data-options="subtitle"></select></label>
+        </div>
+        <div class="row" style="margin:18px 0 0">
+          <button id="saveSubsBtn"><img src="https://img.icons8.com/fluency/96/subtitles.png" alt="">Save subtitles</button>
+          <button id="renderBtn" class="primary"><img src="https://img.icons8.com/fluency/96/film-reel.png" alt="">Render MP4</button>
+        </div>
       </div>
       <div id="subsOut" class="list"></div>
-      <div id="renderOut"></div>
+      <div id="renderOut" style="margin-top:16px"></div>
     </section>
 
+    <!-- ================= VIDEOS ================= -->
     <section id="section-videos" class="panel">
-      <h1>Completed Videos</h1>
-      <div id="videosOut" class="list"></div>
+      <div class="page-head">
+        <img src="https://img.icons8.com/fluency/96/film-reel.png" alt="">
+        <div><h1>Completed Videos</h1><p class="hint" style="margin-bottom:0">Every rendered MP4, ready to download or publish.</p></div>
+      </div>
+      <div id="videosOut" class="list" style="margin-top:20px"></div>
     </section>
 
+    <!-- ================= PUBLISHING ================= -->
     <section id="section-publishing" class="panel">
-      <h1>Publishing</h1>
-      <p class="hint">Ready-to-post packages for YouTube Shorts, Instagram Reels and Facebook Reels. Approval required; posting itself stays manual from each app.</p>
-      <button id="genPublishBtn" class="primary">Prepare publishing packages</button>
+      <div class="page-head">
+        <img src="https://img.icons8.com/fluency/96/rocket.png" alt="">
+        <div>
+          <h1>Publishing</h1>
+          <p class="hint" style="margin-bottom:0">Generate SEO per platform, edit it, then publish directly
+          with your connected accounts — or download a ready-to-post package and post manually.</p>
+        </div>
+      </div>
+      <div class="row" style="margin-top:20px">
+        <button id="genSeoBtn" class="primary"><img src="https://img.icons8.com/fluency/96/target.png" alt="">Generate SEO</button>
+        <button id="saveSeoBtn"><img src="https://img.icons8.com/fluency/96/checkmark.png" alt="">Save SEO edits</button>
+        <button id="genPublishBtn"><img src="https://img.icons8.com/fluency/96/share.png" alt="">Prepare manual packages</button>
+      </div>
+      <div id="publishStatus" class="list" style="margin-bottom:16px"></div>
+      <div id="seoOut"></div>
+      <h2>Manual posting packages</h2>
       <div id="publishOut" class="list"></div>
     </section>
 
+    <!-- ================= SETTINGS ================= -->
     <section id="section-settings" class="panel">
-      <h1>Settings</h1>
-      <div class="item byok-card">
-        <h2 style="margin-top:0">🔑 Your Gemini API Key (Bring Your Own Key)</h2>
-        <p class="hint">Generate AI topics, scripts and voiceovers with <strong>your own</strong> free Gemini key —
-        everything in one place. Get a free key from
-        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.</p>
-        <div class="row">
-          <input id="byokKeyInput" type="password" placeholder="Paste your Gemini API key" autocomplete="off" style="flex:1;min-width:240px">
-          <button id="byokSaveBtn" class="primary">Save key</button>
-          <button id="byokRemoveBtn">Remove key</button>
+      <div class="page-head">
+        <img src="https://img.icons8.com/fluency/96/settings.png" alt="">
+        <div>
+          <h1>Settings</h1>
+          <p class="hint" style="margin-bottom:0">Keys and tokens live only in this browser and are sent
+          per-request. Nothing sensitive is stored on the server.</p>
         </div>
-        <div id="byokStatus" class="meta"></div>
-        <p class="hint" style="margin:10px 0 0">🔒 Privacy: your key is stored <strong>only in this browser</strong> (localStorage)
-        and sent only with your own generation requests. It is never saved on the server, never logged,
-        and never shared with other users. Remove it any time with the button above.</p>
       </div>
-      <div id="settingsOut"></div>
-      <div class="row">
-        <label>Default language
-          <select id="setLanguage"><option value="hi">Hindi</option><option value="en">English</option></select>
+
+      <div class="glass settings-card" style="margin-top:22px">
+        <div class="card-head">
+          <img src="https://img.icons8.com/fluency/96/artificial-intelligence.png" alt="">
+          <h2>AI provider key (bring your own key)</h2>
+          <span class="tag" id="llmStatusTag">Not configured</span>
+        </div>
+        <p class="hint">Works with Gemini, OpenAI, Anthropic, Groq, OpenRouter, xAI and DeepSeek.
+        Paste a key and the provider is detected automatically — override it below if needed
+        (DeepSeek keys look like OpenAI keys). New here? See <a href="#" data-goto="guide">step 1 of the Guide</a>
+        for where to get a free key.</p>
+        <label class="field"><span>API key</span>
+          <input id="llmKeyInput" type="password" placeholder="Paste your API key" autocomplete="off">
         </label>
-        <label>Default format
-          <select id="setFormat"><option value="9:16">9:16</option><option value="16:9">16:9</option><option value="1:1">1:1</option></select>
-        </label>
-        <label>Default voice <input id="setVoice" type="text"></label>
+        <div class="detect-note" id="llmDetectNote"></div>
+        <div class="options-grid">
+          <label class="field"><span>Provider</span>
+            <select id="llmProviderSelect"><option value="auto">Auto-detect from key</option></select>
+          </label>
+          <label class="field"><span>Model</span>
+            <select id="llmModelSelect"></select>
+          </label>
+          <label class="field"><span>Custom model (optional, overrides dropdown)</span>
+            <input id="llmCustomModel" type="text" placeholder="e.g. your-provider/model-name" autocomplete="off">
+          </label>
+        </div>
+        <div class="row" style="margin:18px 0 0">
+          <button id="llmSaveBtn" class="primary"><img src="https://img.icons8.com/fluency/96/key.png" alt="">Save key</button>
+          <button id="llmRemoveBtn" class="danger-ghost">Remove key</button>
+        </div>
+        <div class="status-line" id="llmStatus"></div>
+        <div class="callout info"><img src="https://img.icons8.com/fluency/96/lock.png" alt="">
+          <span>Privacy: your key is stored <strong>only in this browser</strong> (localStorage) and sent only
+          with your own generation requests. It is never saved on the server, never logged, and never shared
+          with other users. Remove it any time with the button above.</span></div>
       </div>
-      <label class="check"><input type="checkbox" id="setGenApproval"> Require approval before generation</label>
-      <label class="check"><input type="checkbox" id="setPubApproval"> Require approval before publishing</label>
-      <button id="saveSettingsBtn" class="primary">Save settings</button>
+
+      <div class="glass settings-card">
+        <div class="card-head">
+          <img src="https://img.icons8.com/fluency/96/speaker.png" alt="">
+          <h2>Voiceover (TTS) key — optional</h2>
+          <span class="tag" id="ttsStatusTag">Using main key</span>
+        </div>
+        <p class="hint">Only needed if your main provider cannot do text-to-speech (Anthropic, Groq,
+        OpenRouter, xAI, DeepSeek). Add a Gemini or OpenAI key here just for narration.</p>
+        <label class="field"><span>TTS API key</span>
+          <input id="ttsKeyInput" type="password" placeholder="Paste a Gemini or OpenAI key" autocomplete="off">
+        </label>
+        <div class="detect-note" id="ttsDetectNote"></div>
+        <div class="options-grid">
+          <label class="field"><span>TTS provider</span>
+            <select id="ttsProviderSelect">
+              <option value="auto">Auto-detect from key</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="openai">OpenAI</option>
+            </select>
+          </label>
+        </div>
+        <div class="row" style="margin:18px 0 0">
+          <button id="ttsSaveBtn" class="primary"><img src="https://img.icons8.com/fluency/96/microphone.png" alt="">Save TTS key</button>
+          <button id="ttsRemoveBtn" class="danger-ghost">Remove TTS key</button>
+        </div>
+        <div class="status-line" id="ttsStatus"></div>
+      </div>
+
+      <div class="glass settings-card">
+        <div class="card-head">
+          <img src="https://img.icons8.com/fluency/96/share.png" alt="">
+          <h2>Social connections</h2>
+        </div>
+        <p class="hint">Connect your channels to publish directly from the studio. Tokens are stored only in
+        this browser. Platform app-review rules apply — see <a href="#" data-goto="guide">step 5 of the Guide</a>
+        for the honest limits and how to get each token.</p>
+
+        <div class="social-row">
+          <div class="social-head">
+            <img src="https://img.icons8.com/fluency/96/youtube.png" alt="">
+            <h3>YouTube</h3><span class="dot" id="ytDot"></span><span class="meta" id="ytStatusText">Not connected</span>
+          </div>
+          <p class="hint" style="margin-bottom:12px">OAuth 2.0 access token with the <code>youtube.upload</code> scope
+          (Google Cloud Console, YouTube Data API v3 enabled).</p>
+          <label class="field"><span>Access token</span>
+            <input id="ytTokenInput" type="password" placeholder="Paste your YouTube access token" autocomplete="off"></label>
+          <div class="row" style="margin:14px 0 0">
+            <button id="ytSaveBtn" class="primary small">Save</button>
+            <button id="ytRemoveBtn" class="danger-ghost small">Remove</button>
+          </div>
+        </div>
+
+        <div class="social-row">
+          <div class="social-head">
+            <img src="https://img.icons8.com/fluency/96/instagram-new.png" alt="">
+            <h3>Instagram</h3><span class="dot" id="igDot"></span><span class="meta" id="igStatusText">Not connected</span>
+          </div>
+          <p class="hint" style="margin-bottom:12px">Business/Creator account linked to a Facebook Page.
+          Long-lived token with <code>instagram_content_publish</code> plus your Instagram user ID.
+          Publishing needs the video at a public URL.</p>
+          <div class="grid-2">
+            <label class="field"><span>Instagram user ID</span>
+              <input id="igUserIdInput" type="text" placeholder="e.g. 17841400000000000" autocomplete="off"></label>
+            <label class="field"><span>Access token</span>
+              <input id="igTokenInput" type="password" placeholder="Paste your Instagram token" autocomplete="off"></label>
+          </div>
+          <div class="row" style="margin:14px 0 0">
+            <button id="igSaveBtn" class="primary small">Save</button>
+            <button id="igRemoveBtn" class="danger-ghost small">Remove</button>
+          </div>
+        </div>
+
+        <div class="social-row">
+          <div class="social-head">
+            <img src="https://img.icons8.com/fluency/96/facebook-new.png" alt="">
+            <h3>Facebook Page</h3><span class="dot" id="fbDot"></span><span class="meta" id="fbStatusText">Not connected</span>
+          </div>
+          <p class="hint" style="margin-bottom:12px">Page access token with <code>pages_manage_posts</code>
+          plus your Facebook Page ID.</p>
+          <div class="grid-2">
+            <label class="field"><span>Facebook Page ID</span>
+              <input id="fbPageIdInput" type="text" placeholder="e.g. 102938475610293" autocomplete="off"></label>
+            <label class="field"><span>Page access token</span>
+              <input id="fbTokenInput" type="password" placeholder="Paste your Page token" autocomplete="off"></label>
+          </div>
+          <div class="row" style="margin:14px 0 0">
+            <button id="fbSaveBtn" class="primary small">Save</button>
+            <button id="fbRemoveBtn" class="danger-ghost small">Remove</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="glass settings-card">
+        <div class="card-head">
+          <img src="https://img.icons8.com/fluency/96/gear.png" alt="">
+          <h2>Studio defaults</h2>
+        </div>
+        <div id="settingsOut"></div>
+        <div class="options-grid">
+          <label class="field"><span>Default language</span>
+            <select id="setLanguage"><option value="hi">Hindi</option><option value="en">English</option></select></label>
+          <label class="field"><span>Default format</span>
+            <select id="setFormat"><option value="9:16">9:16 vertical</option><option value="16:9">16:9 landscape</option><option value="1:1">1:1 square</option></select></label>
+          <label class="field"><span>Default voice</span>
+            <select id="setVoice" data-options="voice"></select></label>
+          <label class="field"><span>Default tone</span>
+            <select id="setTone" data-options="tone"></select></label>
+          <label class="field"><span>Default creativity <output id="setCreativityOut">0.7</output></span>
+            <input type="range" id="setCreativity" min="0" max="1" step="0.1" value="0.7"></label>
+          <label class="field"><span>Default scene count</span>
+            <input type="number" id="setSceneCount" min="3" max="30" value="8"></label>
+          <label class="field"><span>Default subtitle style</span>
+            <select id="setSubtitleStyle" data-options="subtitle"></select></label>
+        </div>
+        <label class="check"><input type="checkbox" id="setGenApproval"> Require approval before generation</label>
+        <label class="check"><input type="checkbox" id="setPubApproval"> Require approval before publishing</label>
+        <button id="saveSettingsBtn" class="primary" style="margin-top:10px"><img src="https://img.icons8.com/fluency/96/checkmark.png" alt="">Save settings</button>
+      </div>
     </section>
+
+    <footer class="main-footer">
+      <span>AI Video Production Studio — your keys, your channels, your content.</span>
+      <span>Icons by <a href="https://icons8.com" target="_blank" rel="noopener">Icons8</a></span>
+    </footer>
   </main>
 </div>
-<div id="toast"></div>
+<div id="toastWrap" aria-live="polite"></div>
 <script src="app.js"></script>
 </body>
 </html>

@@ -4,21 +4,28 @@
  *
  * Pipeline: Discover Topics -> Script Generator -> Scene Planner ->
  * Video Generation (approval-gated) -> Voiceover Studio -> Video Editor ->
- * Completed Videos (FFmpeg render) -> Publishing packages (approval-gated).
+ * Completed Videos (FFmpeg render) -> SEO + Publishing (approval-gated,
+ * direct publish to YouTube / Instagram / Facebook with the user's tokens).
+ * A one-call pipeline endpoint runs individual stages from project options.
  *
  * Storage: JSON file under data/. Renders + voiceovers under output/.
- * Secrets: Bring Your Own Key — a user may save their own Gemini key in
- * their browser; it arrives per-request in the `x-gemini-api-key` header
- * and is used only for that request. The optional server fallback is
- * process.env.GEMINI_API_KEY. Keys are never logged, never stored on the
- * server, and never returned to the browser (status booleans only).
+ * Secrets: Bring Your Own Key/Token — the user's LLM key, TTS key and
+ * social tokens arrive per-request in headers (x-llm-api-key,
+ * x-llm-provider, x-llm-model, x-tts-api-key, x-tts-provider,
+ * x-youtube-token, x-instagram-token, x-instagram-user-id,
+ * x-facebook-token, x-facebook-page-id; legacy x-gemini-api-key is an
+ * alias for a Gemini LLM key). They are used only for that request and
+ * are never logged, never stored on the server, and never returned to
+ * the browser (status booleans only). The optional server fallback is
+ * process.env.GEMINI_API_KEY.
  */
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const templates = require('./lib/templates');
-const gemini = require('./lib/gemini');
+const llm = require('./lib/llm');
+const social = require('./lib/social');
 const { renderProject, FORMATS } = require('./lib/render');
 
 const ROOT = __dirname;
@@ -32,13 +39,36 @@ fs.mkdirSync(OUTPUT_DIR, { recursive: true });
 
 const app = express();
 app.use(express.json({ limit: '2mb' }));
+// Friendly JSON error for malformed bodies instead of Express's HTML page.
+app.use((err, req, res, next) => {
+  if (err && (err.type === 'entity.parse.failed' || err instanceof SyntaxError)) {
+    return res.status(400).json({ error: 'Invalid JSON body. Send a valid JSON object.' });
+  }
+  return next(err);
+});
 app.use(express.static(path.join(ROOT, 'public')));
 app.use('/output', express.static(OUTPUT_DIR));
 
 // ---------- tiny JSON store ----------
+function defaultSettings() {
+  return {
+    language: 'hi',
+    format: '9:16',
+    voice: 'Orus',
+    tone: 'dramatic',
+    creativity: 0.7,
+    sceneCount: 6,
+    subtitleStyle: 'pill',
+    requireGenerationApproval: true,
+    requirePublishingApproval: true,
+  };
+}
 function loadDb() {
   try {
-    return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    const db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    if (!Array.isArray(db.projects)) db.projects = [];
+    db.settings = { ...defaultSettings(), ...(db.settings || {}) };
+    return db;
   } catch {
     return { projects: [], settings: defaultSettings() };
   }
@@ -46,65 +76,199 @@ function loadDb() {
 function saveDb(db) {
   fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
 }
-function defaultSettings() {
-  return {
-    language: 'hi',
-    format: '9:16',
-    voice: 'Orus',
-    requireGenerationApproval: true,
-    requirePublishingApproval: true,
-  };
+/** Fill in fields added after a project was created (old JSON stores). */
+function ensureProject(p) {
+  p.options = p.options || {};
+  p.scenes = p.scenes || [];
+  p.subtitles = p.subtitles || [];
+  p.publishing = p.publishing || [];
+  p.seo = p.seo || [];
+  p.published = p.published || {};
+  p.pipeline = p.pipeline || {};
+  p.generation = p.generation || { status: 'not-started', approved: false };
+  if (p.voiceover === undefined) p.voiceover = null;
+  if (p.render === undefined) p.render = null;
+  if (p.script === undefined) p.script = null;
+  return p;
 }
 function getProject(db, id) {
   const p = db.projects.find((x) => x.id === id);
   if (!p) { const e = new Error('Project not found'); e.status = 404; throw e; }
-  return p;
+  return ensureProject(p);
 }
-// ---------- Bring Your Own Key (BYOK) ----------
-// The user's own Gemini key arrives per-request from their browser.
-// Basic shape check only, to reject garbage. The value is never logged,
-// stored, or echoed back — it is used solely for this request's Gemini call.
-function userKey(req) {
-  const raw = req.get('x-gemini-api-key');
+
+// ---------- Bring Your Own Key / Token (headers, per-request only) ----------
+const SECRET_HEADERS = [
+  'x-llm-api-key', 'x-gemini-api-key', 'x-tts-api-key',
+  'x-youtube-token', 'x-instagram-token', 'x-facebook-token',
+];
+function headerValue(req, name) {
+  const raw = req.get(name);
   if (!raw || typeof raw !== 'string') return '';
-  const key = raw.trim();
-  if (key.length < 20 || key.length > 200 || /\s/.test(key)) return '';
-  return key;
+  const value = raw.trim();
+  if (!value || value.length > 2000 || /\s/.test(value)) return '';
+  return value;
 }
-function geminiConfigured(req) {
-  return gemini.hasKey(userKey(req));
+/** Resolved LLM config for this request (legacy Gemini header = alias). */
+function llmConfig(req) {
+  const legacyKey = headerValue(req, 'x-gemini-api-key');
+  const key = headerValue(req, 'x-llm-api-key') || legacyKey;
+  const provider = headerValue(req, 'x-llm-provider')
+    || (legacyKey && !headerValue(req, 'x-llm-api-key') ? 'gemini' : '');
+  return llm.resolveConfig({ key, provider, model: headerValue(req, 'x-llm-model') });
+}
+function geminiConfigured(req, cfg) {
+  const config = cfg || llmConfig(req);
+  return Boolean(
+    headerValue(req, 'x-gemini-api-key')
+    || llm.serverKeyConfigured()
+    || (config.configured && config.provider === 'gemini'));
+}
+function ttsConfig(req, cfg) {
+  return llm.resolveTtsConfig({
+    ttsKey: headerValue(req, 'x-tts-api-key'),
+    ttsProvider: headerValue(req, 'x-tts-provider'),
+    llmConfig: cfg || llmConfig(req),
+  });
+}
+function scrubSecrets(req, message) {
+  let out = String(message || 'Something went wrong');
+  for (const name of SECRET_HEADERS) {
+    const value = req.get(name);
+    if (value && value.trim().length >= 8) out = out.split(value.trim()).join('[redacted]');
+  }
+  // Providers sometimes echo a masked key back — strip key-shaped fragments.
+  out = out.replace(/\b(sk-[A-Za-z0-9*_-]{4,}|AIza[A-Za-z0-9*_-]{4,}|AQ\.[A-Za-z0-9*_-]{4,}|gsk_[A-Za-z0-9*_-]{4,}|xai-[A-Za-z0-9*_-]{4,}|EA[A-Za-z0-9*_-]{10,})/g, '[redacted]');
+  return out;
 }
 
 function wrap(fn) {
   return async (req, res) => {
     try { await fn(req, res); }
-    catch (err) { res.status(err.status || 400).json({ error: err.message }); }
+    catch (err) {
+      res.status(err.status || 400).json({ error: scrubSecrets(req, err.message) });
+    }
   };
 }
+function badRequest(message) {
+  const e = new Error(message);
+  e.status = 400;
+  return e;
+}
 
-// ---------- dashboard ----------
+// ---------- small validators / coercers ----------
+function clampInt(value, min, max, fallback) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+function cleanString(value, max = 80) {
+  if (typeof value !== 'string') return undefined;
+  const s = value.trim().slice(0, max);
+  return s || undefined;
+}
+function cleanCreativity(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : undefined;
+}
+/** Merge recognised option fields from a body into project.options. */
+function applyOptions(project, body, settings) {
+  const b = body || {};
+  const o = project.options;
+  const pick = (key, value) => { if (value !== undefined) o[key] = value; };
+  pick('mode', cleanString(b.mode, 40));
+  pick('language', cleanString(b.language, 10));
+  pick('format', FORMATS[b.format] ? b.format : undefined);
+  pick('voice', cleanString(b.voice, 40));
+  pick('tone', cleanString(b.tone, 60));
+  pick('subtitleStyle', cleanString(b.subtitleStyle, 40));
+  if (b.durationSec !== undefined) pick('durationSec', clampInt(b.durationSec, 10, 600, o.durationSec || 60));
+  if (b.sceneCount !== undefined) pick('sceneCount', clampInt(b.sceneCount, 1, 30, o.sceneCount || 6));
+  if (b.creativity !== undefined) pick('creativity', cleanCreativity(b.creativity));
+  // Fill gaps from settings once, so pipeline stages have complete options.
+  if (settings) {
+    o.language = o.language || settings.language || 'hi';
+    o.format = o.format || settings.format || '9:16';
+    o.voice = o.voice || settings.voice || 'Orus';
+    o.tone = o.tone || settings.tone || 'dramatic';
+    if (o.creativity === undefined) o.creativity = settings.creativity ?? 0.7;
+    o.subtitleStyle = o.subtitleStyle || settings.subtitleStyle || 'pill';
+    o.durationSec = o.durationSec || 60;
+  }
+  // Keep legacy top-level fields in sync.
+  if (o.mode) project.mode = o.mode;
+  if (o.language) project.language = o.language;
+  if (o.durationSec) project.durationSec = o.durationSec;
+  return o;
+}
+
+// ---------- project views ----------
+function renderView(p) {
+  if (!p.render) return null;
+  return { ...p.render, url: `/output/${path.basename(p.render.file)}` };
+}
+function publicProject(p) {
+  ensureProject(p);
+  return {
+    id: p.id, topic: p.topic, prompt: p.prompt || null,
+    mode: p.mode, language: p.language, durationSec: p.durationSec,
+    format: p.options.format || null, voice: p.options.voice || null,
+    options: p.options,
+    status: p.status, createdAt: p.createdAt,
+    sceneCount: (p.scenes || []).length,
+    hasScript: Boolean(p.script),
+    hasVoiceover: Boolean(p.voiceover),
+    voiceover: p.voiceover ? { url: p.voiceover.url, voice: p.voiceover.voice, provider: p.voiceover.provider || null } : null,
+    seo: p.seo,
+    publishing: p.publishing,
+    published: p.published,
+    pipeline: p.pipeline,
+    render: p.render ? { url: `/output/${path.basename(p.render.file)}`, ...p.render, file: undefined } : null,
+  };
+}
+function fullProject(p) {
+  ensureProject(p);
+  return { ...p, render: renderView(p) };
+}
+
+// ---------- dashboard / providers / health ----------
 app.get('/api/dashboard', wrap(async (req, res) => {
   const db = loadDb();
+  const cfg = llmConfig(req);
   const byStatus = {};
   for (const p of db.projects) byStatus[p.status] = (byStatus[p.status] || 0) + 1;
   res.json({
     totalProjects: db.projects.length,
     byStatus,
     completedVideos: db.projects.filter((p) => p.render).length,
-    geminiConfigured: geminiConfigured(req),
+    geminiConfigured: geminiConfigured(req, cfg),
+    llmConfigured: cfg.configured,
+    provider: cfg.provider,
+    serverKeyConfigured: llm.serverKeyConfigured(),
     recent: db.projects.slice(-6).reverse().map(publicProject),
   });
 }));
 
-function publicProject(p) {
-  return {
-    id: p.id, topic: p.topic, mode: p.mode, language: p.language,
-    status: p.status, createdAt: p.createdAt,
-    sceneCount: (p.scenes || []).length,
-    hasVoiceover: Boolean(p.voiceover),
-    render: p.render ? { url: `/output/${path.basename(p.render.file)}`, ...p.render, file: undefined } : null,
-  };
-}
+app.get('/api/providers', wrap(async (req, res) => {
+  res.json({
+    providers: llm.PROVIDERS.map((p) => ({
+      id: p.id, name: p.name, keyHint: p.keyHint,
+      defaultModel: p.defaultModel, models: p.models, tts: p.tts,
+    })),
+    serverKeyConfigured: llm.serverKeyConfigured(),
+  });
+}));
+
+app.get('/api/health', (req, res) => {
+  const cfg = llmConfig(req);
+  res.json({
+    ok: true,
+    llmConfigured: cfg.configured,
+    provider: cfg.provider,
+    geminiConfigured: geminiConfigured(req, cfg),
+    serverKeyConfigured: llm.serverKeyConfigured(),
+  });
+});
 
 // ---------- projects ----------
 app.get('/api/projects', wrap(async (req, res) => {
@@ -113,31 +277,51 @@ app.get('/api/projects', wrap(async (req, res) => {
 
 app.post('/api/projects', wrap(async (req, res) => {
   const db = loadDb();
-  const { topic, mode = 'explainer', language, durationSec = 60 } = req.body || {};
-  if (!topic) throw new Error('topic is required');
+  const body = req.body || {};
+  const prompt = cleanString(body.prompt, 500);
+  const topic = cleanString(body.topic, 500) || cleanString(body.title, 500) || prompt;
+  if (!topic) throw badRequest('topic (or prompt) is required');
+  const mode = cleanString(body.mode, 40) || 'explainer';
   const project = {
     id: crypto.randomBytes(6).toString('hex'),
     topic,
+    prompt: prompt || null,
     mode: templates.isFitness(topic, mode) ? 'fitness' : mode,
-    language: language || db.settings.language,
-    durationSec,
+    language: cleanString(body.language, 10) || db.settings.language,
+    durationSec: clampInt(body.durationSec, 10, 600, 60),
+    options: {},
     status: 'draft',
     script: null,
     scenes: [],
     generation: { status: 'not-started', approved: false },
     voiceover: null,
     subtitles: [],
+    seo: [],
     publishing: [],
+    published: {},
+    pipeline: {},
     render: null,
     createdAt: new Date().toISOString(),
   };
+  applyOptions(project, { ...body, mode: project.mode }, db.settings);
   db.projects.push(project);
   saveDb(db);
-  res.status(201).json(project);
+  res.status(201).json(fullProject(project));
 }));
 
 app.get('/api/projects/:id', wrap(async (req, res) => {
-  res.json(getProject(loadDb(), req.params.id));
+  res.json(fullProject(getProject(loadDb(), req.params.id)));
+}));
+
+app.put('/api/projects/:id', wrap(async (req, res) => {
+  const db = loadDb();
+  const project = getProject(db, req.params.id);
+  const body = req.body || {};
+  if (typeof body.topic === 'string' && body.topic.trim()) project.topic = body.topic.trim().slice(0, 300);
+  if (typeof body.prompt === 'string') project.prompt = body.prompt.slice(0, 2000);
+  applyOptions(project, body, db.settings);
+  saveDb(db);
+  res.json(fullProject(project));
 }));
 
 app.delete('/api/projects/:id', wrap(async (req, res) => {
@@ -147,37 +331,186 @@ app.delete('/api/projects/:id', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-// ---------- 2. Discover Topics ----------
+// ---------- Discover Topics ----------
 app.get('/api/topics', wrap(async (req, res) => {
   const theme = req.query.theme || '';
-  if (geminiConfigured(req) && req.query.ai === '1') {
+  const cfg = llmConfig(req);
+  const base = {
+    themes: Object.keys(templates.THEMES),
+    llmConfigured: cfg.configured,
+    provider: cfg.provider,
+    geminiConfigured: geminiConfigured(req, cfg),
+  };
+  if (req.query.ai === '1') {
+    if (!cfg.configured) {
+      return res.json({
+        ...base, ideas: templates.topicIdeas(theme),
+        aiError: 'No LLM API key available for AI topic ideas. Add your own key in Settings (Bring Your Own Key).',
+      });
+    }
     try {
-      return res.json({ themes: Object.keys(templates.THEMES), ideas: await gemini.aiTopicIdeas(theme, userKey(req)) });
+      return res.json({ ...base, ideas: await llm.aiTopicIdeas(theme, cfg) });
     } catch (err) {
-      return res.json({ themes: Object.keys(templates.THEMES), ideas: templates.topicIdeas(theme), aiError: err.message });
+      return res.json({ ...base, ideas: templates.topicIdeas(theme), aiError: scrubSecrets(req, err.message) });
     }
   }
-  res.json({ themes: Object.keys(templates.THEMES), ideas: templates.topicIdeas(theme), geminiConfigured: geminiConfigured(req) });
+  return res.json({ ...base, ideas: templates.topicIdeas(theme) });
 }));
 
-// ---------- 3. Script Generator ----------
-app.post('/api/projects/:id/script', wrap(async (req, res) => {
-  const db = loadDb();
-  const project = getProject(db, req.params.id);
+// ---------- stage implementations (shared by endpoints + pipeline) ----------
+async function doScript(project, cfg, overrides = {}) {
+  const o = project.options;
   const opts = {
-    topic: project.topic, language: project.language,
-    mode: project.mode, durationSec: project.durationSec,
-    apiKey: userKey(req),
+    topic: project.topic,
+    language: overrides.language || o.language || project.language,
+    mode: project.mode,
+    durationSec: overrides.durationSec || o.durationSec || project.durationSec || 60,
+    tone: overrides.tone || o.tone,
+    creativity: overrides.creativity !== undefined ? overrides.creativity : o.creativity,
   };
   let script;
-  if (geminiConfigured(req) && req.body?.ai !== false) {
-    try { script = await gemini.aiScript(opts); }
-    catch { script = { ...templates.generateScript(opts), source: 'template-fallback' }; }
+  if (overrides.ai !== false && cfg.configured) {
+    try {
+      script = await llm.aiScript({ ...opts, config: cfg });
+    } catch (err) {
+      script = { ...templates.generateScript(opts), source: 'template-fallback', aiError: err.message };
+    }
   } else {
     script = { ...templates.generateScript(opts), source: 'template' };
+    if (overrides.ai === true && !cfg.configured) {
+      script.aiError = 'No LLM API key available for an AI script. Add your own key in Settings (Bring Your Own Key) — used the offline template instead.';
+    }
   }
   project.script = script;
   project.status = 'scripted';
+  return script;
+}
+
+function doScenes(project, sceneCount) {
+  if (!project.script) throw badRequest('Generate a script first');
+  const count = sceneCount !== undefined && sceneCount !== null
+    ? clampInt(sceneCount, 1, 30, undefined)
+    : (project.options.sceneCount || undefined);
+  project.scenes = templates.planScenes(
+    project.script, project.options.durationSec || project.durationSec || 60, count);
+  project.subtitles = project.scenes.map((s, i) => ({
+    index: i + 1, text: s.narration, sceneId: s.id,
+  }));
+  project.status = 'planned';
+  return project.scenes;
+}
+
+async function doVoiceover(project, req, cfg, voiceOverride) {
+  if (!project.script) throw badRequest('Generate a script first');
+  const tts = ttsConfig(req, cfg);
+  if (tts.error) {
+    const err = badRequest(tts.error);
+    err.code = 'NO_TTS_KEY';
+    throw err;
+  }
+  const voice = cleanString(voiceOverride, 40) || project.options.voice || 'Orus';
+  const result = await llm.generateVoiceover({
+    sections: project.script.sections,
+    voice,
+    language: project.options.language || project.language,
+    ttsConfig: tts,
+  });
+  const file = path.join(OUTPUT_DIR, `${project.id}-voice.${result.ext}`);
+  fs.writeFileSync(file, result.audio);
+  project.voiceover = {
+    file,
+    url: `/output/${path.basename(file)}`,
+    voice: result.voice,
+    provider: result.provider,
+    language: result.language,
+    requests: result.requests,
+    createdAt: new Date().toISOString(),
+  };
+  project.options.voice = voice;
+  project.status = 'voiced';
+  return project.voiceover;
+}
+
+async function doRender(project, overrides = {}) {
+  if (!project.scenes.length) throw badRequest('Plan scenes first');
+  const format = FORMATS[overrides.format] ? overrides.format : (project.options.format || '9:16');
+  const subtitleStyle = cleanString(overrides.subtitleStyle, 40) || project.options.subtitleStyle || 'pill';
+  const result = await renderProject(project, {
+    format,
+    subtitleStyle,
+    voiceoverPath: project.voiceover?.file,
+    outDir: OUTPUT_DIR,
+  });
+  project.render = { ...result, format, subtitleStyle, renderedAt: new Date().toISOString() };
+  project.options.format = format;
+  project.options.subtitleStyle = subtitleStyle;
+  project.status = 'completed';
+  return { ...project.render, url: `/output/${path.basename(result.file)}` };
+}
+
+async function doSeo(project, cfg, { ai = true } = {}) {
+  let seo;
+  let meta;
+  if (ai && cfg.configured) {
+    try {
+      seo = await llm.aiSeo({ project, config: cfg });
+      meta = { source: cfg.provider, provider: cfg.provider, model: cfg.model };
+    } catch (err) {
+      seo = templates.templateSeo(project);
+      meta = { source: 'template-fallback', aiError: err.message };
+    }
+  } else {
+    seo = templates.templateSeo(project);
+    meta = { source: 'template' };
+    if (ai && !cfg.configured) {
+      meta.aiError = 'No LLM API key available for AI SEO. Add your own key in Settings (Bring Your Own Key) — used the offline template instead.';
+    }
+  }
+  project.seo = seo;
+  project.seoMeta = { ...meta, generatedAt: new Date().toISOString() };
+  project.publishing = templates.publishingFromSeo(seo);
+  return seo;
+}
+
+async function doTopic(project, cfg) {
+  const prompt = (project.prompt || '').trim();
+  const topic = (project.topic || '').trim();
+  const needsRefine = !topic || (prompt && topic === prompt) || topic.split(/\s+/).filter(Boolean).length <= 3;
+  if (!needsRefine) {
+    return { topic: project.topic, source: 'existing', message: 'Topic already set — kept as is.' };
+  }
+  const sourceText = prompt || topic;
+  if (cfg.configured && sourceText) {
+    try {
+      const refined = await llm.aiRefineTopic({
+        prompt: sourceText,
+        language: project.options.language || project.language,
+        config: cfg,
+      });
+      project.topic = refined;
+      return { topic: refined, source: cfg.provider };
+    } catch (err) {
+      project.topic = sourceText;
+      return { topic: project.topic, source: 'template-fallback', aiError: err.message };
+    }
+  }
+  project.topic = sourceText;
+  return { topic: project.topic, source: 'template' };
+}
+
+// ---------- Script Generator ----------
+app.post('/api/projects/:id/script', wrap(async (req, res) => {
+  const db = loadDb();
+  const project = getProject(db, req.params.id);
+  applyOptions(project, req.body || {}, db.settings);
+  const script = await doScript(project, llmConfig(req), {
+    ai: req.body?.ai,
+    tone: cleanString(req.body?.tone, 60),
+    creativity: req.body?.creativity !== undefined ? cleanCreativity(req.body.creativity) : undefined,
+    durationSec: req.body?.durationSec !== undefined ? clampInt(req.body.durationSec, 10, 600, undefined) : undefined,
+    language: cleanString(req.body?.language, 10),
+  });
+  if (script.aiError) script.aiError = scrubSecrets(req, script.aiError);
   saveDb(db);
   res.json(script);
 }));
@@ -185,36 +518,34 @@ app.post('/api/projects/:id/script', wrap(async (req, res) => {
 app.put('/api/projects/:id/script', wrap(async (req, res) => {
   const db = loadDb();
   const project = getProject(db, req.params.id);
-  if (!Array.isArray(req.body?.sections)) throw new Error('sections array is required');
+  if (!Array.isArray(req.body?.sections)) throw badRequest('sections array is required');
   project.script = { ...(project.script || {}), sections: req.body.sections, source: 'edited' };
   saveDb(db);
   res.json(project.script);
 }));
 
-// ---------- 4. Scene Planner ----------
+// ---------- Scene Planner ----------
 app.post('/api/projects/:id/scenes', wrap(async (req, res) => {
   const db = loadDb();
   const project = getProject(db, req.params.id);
-  if (!project.script) throw new Error('Generate a script first');
-  project.scenes = templates.planScenes(project.script, project.durationSec);
-  project.subtitles = project.scenes.map((s, i) => ({
-    index: i + 1, text: s.narration, sceneId: s.id,
-  }));
-  project.status = 'planned';
+  if (req.body?.sceneCount !== undefined) {
+    project.options.sceneCount = clampInt(req.body.sceneCount, 1, 30, project.options.sceneCount || 6);
+  }
+  const scenes = doScenes(project, req.body?.sceneCount);
   saveDb(db);
-  res.json(project.scenes);
+  res.json(scenes);
 }));
 
 app.put('/api/projects/:id/scenes', wrap(async (req, res) => {
   const db = loadDb();
   const project = getProject(db, req.params.id);
-  if (!Array.isArray(req.body?.scenes)) throw new Error('scenes array is required');
+  if (!Array.isArray(req.body?.scenes)) throw badRequest('scenes array is required');
   project.scenes = req.body.scenes;
   saveDb(db);
   res.json(project.scenes);
 }));
 
-// ---------- 5. Video Generation (approval gate) ----------
+// ---------- Video Generation (approval gate) ----------
 app.post('/api/projects/:id/generation/approve', wrap(async (req, res) => {
   const db = loadDb();
   const project = getProject(db, req.params.id);
@@ -227,7 +558,7 @@ app.post('/api/projects/:id/generation/approve', wrap(async (req, res) => {
 app.post('/api/projects/:id/generation', wrap(async (req, res) => {
   const db = loadDb();
   const project = getProject(db, req.params.id);
-  if (!project.scenes.length) throw new Error('Plan scenes first');
+  if (!project.scenes.length) throw badRequest('Plan scenes first');
   if (db.settings.requireGenerationApproval && !project.generation.approved) {
     const e = new Error('Manual approval required before expensive generation. Approve generation for this project first.');
     e.status = 403;
@@ -248,33 +579,21 @@ app.post('/api/projects/:id/generation', wrap(async (req, res) => {
   res.json(project.generation);
 }));
 
-// ---------- 6. Voiceover Studio ----------
+// ---------- Voiceover Studio ----------
 app.post('/api/projects/:id/voiceover', wrap(async (req, res) => {
   const db = loadDb();
   const project = getProject(db, req.params.id);
-  if (!project.script) throw new Error('Generate a script first');
-  const voice = req.body?.voice || db.settings.voice || 'Orus';
-  const result = await gemini.generateVoiceover({
-    sections: project.script.sections, voice, language: project.language,
-    apiKey: userKey(req),
-  });
-  const file = path.join(OUTPUT_DIR, `${project.id}-voice.wav`);
-  fs.writeFileSync(file, result.wav);
-  project.voiceover = {
-    file, url: `/output/${path.basename(file)}`,
-    voice: result.voice, language: result.language, requests: result.requests,
-    createdAt: new Date().toISOString(),
-  };
-  project.status = 'voiced';
+  applyOptions(project, { voice: req.body?.voice }, db.settings);
+  const voiceover = await doVoiceover(project, req, llmConfig(req), req.body?.voice);
   saveDb(db);
-  res.json(project.voiceover);
+  res.json(voiceover);
 }));
 
-// ---------- 7. Video Editor (subtitles + render) ----------
+// ---------- Video Editor (subtitles + render) ----------
 app.put('/api/projects/:id/subtitles', wrap(async (req, res) => {
   const db = loadDb();
   const project = getProject(db, req.params.id);
-  if (!Array.isArray(req.body?.subtitles)) throw new Error('subtitles array is required');
+  if (!Array.isArray(req.body?.subtitles)) throw badRequest('subtitles array is required');
   project.subtitles = req.body.subtitles;
   project.scenes = project.scenes.map((s, i) => ({
     ...s, narration: project.subtitles[i]?.text ?? s.narration,
@@ -286,20 +605,18 @@ app.put('/api/projects/:id/subtitles', wrap(async (req, res) => {
 app.post('/api/projects/:id/render', wrap(async (req, res) => {
   const db = loadDb();
   const project = getProject(db, req.params.id);
-  if (!project.scenes.length) throw new Error('Plan scenes first');
-  const format = FORMATS[req.body?.format] ? req.body.format : (db.settings.format || '9:16');
-  const result = await renderProject(project, {
-    format,
-    voiceoverPath: project.voiceover?.file,
-    outDir: OUTPUT_DIR,
+  applyOptions(project, {
+    format: req.body?.format, subtitleStyle: req.body?.subtitleStyle,
+  }, db.settings);
+  const result = await doRender(project, {
+    format: req.body?.format || project.options.format || db.settings.format,
+    subtitleStyle: req.body?.subtitleStyle || project.options.subtitleStyle || db.settings.subtitleStyle,
   });
-  project.render = { ...result, format, renderedAt: new Date().toISOString() };
-  project.status = 'completed';
   saveDb(db);
-  res.json({ ...project.render, url: `/output/${path.basename(result.file)}` });
+  res.json(result);
 }));
 
-// ---------- 8. Completed Videos ----------
+// ---------- Completed Videos ----------
 app.get('/api/videos', wrap(async (req, res) => {
   const db = loadDb();
   res.json(db.projects.filter((p) => p.render).map((p) => ({
@@ -311,11 +628,35 @@ app.get('/api/videos', wrap(async (req, res) => {
   })).reverse());
 }));
 
-// ---------- 9. Publishing (approval gate) ----------
+// ---------- SEO ----------
+app.post('/api/projects/:id/seo', wrap(async (req, res) => {
+  const db = loadDb();
+  const project = getProject(db, req.params.id);
+  const seo = await doSeo(project, llmConfig(req), { ai: req.body?.ai !== false });
+  if (project.seoMeta?.aiError) project.seoMeta.aiError = scrubSecrets(req, project.seoMeta.aiError);
+  saveDb(db);
+  res.json(seo);
+}));
+
+app.put('/api/projects/:id/seo', wrap(async (req, res) => {
+  const db = loadDb();
+  const project = getProject(db, req.params.id);
+  const input = Array.isArray(req.body?.seo) ? req.body.seo : (Array.isArray(req.body) ? req.body : null);
+  if (!input) throw badRequest('seo array is required');
+  project.seo = templates.normalizeSeo(input, project);
+  project.seoMeta = { source: 'edited', generatedAt: new Date().toISOString() };
+  project.publishing = templates.publishingFromSeo(project.seo);
+  saveDb(db);
+  res.json(project.seo);
+}));
+
+// ---------- Publishing packages (approval gate) ----------
 app.post('/api/projects/:id/publishing', wrap(async (req, res) => {
   const db = loadDb();
   const project = getProject(db, req.params.id);
-  project.publishing = templates.publishingPackages(project);
+  project.publishing = project.seo?.length
+    ? templates.publishingFromSeo(project.seo)
+    : templates.publishingPackages(project);
   saveDb(db);
   res.json(project.publishing);
 }));
@@ -323,43 +664,205 @@ app.post('/api/projects/:id/publishing', wrap(async (req, res) => {
 app.post('/api/projects/:id/publishing/approve', wrap(async (req, res) => {
   const db = loadDb();
   const project = getProject(db, req.params.id);
-  const platform = req.body?.platform;
-  project.publishing = (project.publishing.length ? project.publishing : templates.publishingPackages(project))
-    .map((pkg) => (pkg.platform === platform ? { ...pkg, status: 'approved-ready-to-post' } : pkg));
+  const wanted = String(req.body?.platform || '').toLowerCase();
+  const matches = (pkg) => !wanted
+    || pkg.platform.toLowerCase() === wanted
+    || (pkg.platformId || '').toLowerCase() === wanted
+    || pkg.platform.toLowerCase().startsWith(wanted);
+  project.publishing = (project.publishing.length
+    ? project.publishing
+    : (project.seo?.length ? templates.publishingFromSeo(project.seo) : templates.publishingPackages(project)))
+    .map((pkg) => (matches(pkg) ? { ...pkg, status: 'approved-ready-to-post' } : pkg));
   saveDb(db);
   res.json(project.publishing);
 }));
 
-// ---------- 10. Settings ----------
-app.get('/api/settings', wrap(async (req, res) => {
+// ---------- Pipeline (run one stage from project options) ----------
+const PIPELINE_STAGES = ['topic', 'script', 'scenes', 'voiceover', 'render', 'seo'];
+app.post('/api/projects/:id/pipeline/:stage', wrap(async (req, res) => {
+  const stage = String(req.params.stage || '').toLowerCase();
+  if (!PIPELINE_STAGES.includes(stage)) {
+    throw badRequest(`Unknown pipeline stage "${req.params.stage}". Use one of: ${PIPELINE_STAGES.join(', ')}.`);
+  }
   const db = loadDb();
+  const project = getProject(db, req.params.id);
+  applyOptions(project, req.body || {}, db.settings);
+  const cfg = llmConfig(req);
+  let status = 'done';
+  let result = null;
+  let error;
+  try {
+    if (stage === 'topic') {
+      result = await doTopic(project, cfg);
+    } else if (stage === 'script') {
+      result = await doScript(project, cfg, { ai: req.body?.ai });
+    } else if (stage === 'scenes') {
+      if (!project.script) await doScript(project, cfg, { ai: req.body?.ai });
+      result = doScenes(project, req.body?.sceneCount ?? project.options.sceneCount ?? db.settings.sceneCount);
+    } else if (stage === 'voiceover') {
+      if (!project.script) await doScript(project, cfg, { ai: req.body?.ai });
+      try {
+        result = await doVoiceover(project, req, cfg, req.body?.voice);
+      } catch (err) {
+        if (err.code === 'NO_TTS_KEY') {
+          status = 'skipped';
+          result = { message: err.message };
+        } else throw err;
+      }
+    } else if (stage === 'render') {
+      if (!project.scenes.length) {
+        if (!project.script) await doScript(project, cfg, { ai: req.body?.ai });
+        doScenes(project, project.options.sceneCount ?? db.settings.sceneCount);
+      }
+      result = await doRender(project, {
+        format: req.body?.format || project.options.format || db.settings.format,
+        subtitleStyle: req.body?.subtitleStyle || project.options.subtitleStyle || db.settings.subtitleStyle,
+      });
+    } else if (stage === 'seo') {
+      result = await doSeo(project, cfg, { ai: req.body?.ai !== false });
+    }
+  } catch (err) {
+    status = 'error';
+    error = scrubSecrets(req, err.message);
+    result = null;
+  }
+  if (result && typeof result === 'object' && result.aiError) {
+    result = { ...result, aiError: scrubSecrets(req, result.aiError) };
+  }
+  project.pipeline[stage] = {
+    status,
+    at: new Date().toISOString(),
+    ...(error ? { error } : {}),
+    ...(status === 'skipped' && result?.message ? { message: result.message } : {}),
+  };
+  saveDb(db);
   res.json({
-    ...db.settings,
-    geminiConfigured: geminiConfigured(req), // status only — a key itself is never exposed
-    serverKeyConfigured: gemini.hasKey(),
-    ttsModel: gemini.TTS_MODEL,
-    textModel: gemini.TEXT_MODEL,
+    stage,
+    status,
+    project: fullProject(project),
+    result,
+    ...(error ? { error } : {}),
   });
+}));
+
+// ---------- Direct publish (YouTube / Instagram / Facebook) ----------
+app.post('/api/projects/:id/publish/:platform', wrap(async (req, res) => {
+  const platform = String(req.params.platform || '').toLowerCase();
+  if (!social.PLATFORMS.includes(platform)) {
+    throw badRequest(`Unknown platform "${req.params.platform}". Use one of: ${social.PLATFORMS.join(', ')}.`);
+  }
+  const db = loadDb();
+  const project = getProject(db, req.params.id);
+  const body = req.body || {};
+  if (body.confirm !== true) {
+    throw badRequest('Publishing requires explicit confirmation: send { "confirm": true } to publish for real.');
+  }
+  const seoEntry = (project.seo || []).find((s) => s.platform === platform) || {};
+  const title = cleanString(body.title, 255) || seoEntry.title || project.topic || 'Untitled video';
+  const description = typeof body.description === 'string' && body.description.trim()
+    ? body.description.slice(0, 5000)
+    : (seoEntry.description || '');
+  const tags = Array.isArray(body.tags) ? body.tags.map(String).slice(0, 30) : (seoEntry.tags || []);
+  const hashtags = Array.isArray(body.hashtags) ? body.hashtags.map(String).slice(0, 30) : (seoEntry.hashtags || []);
+  const renderFile = project.render?.file && fs.existsSync(project.render.file) ? project.render.file : null;
+
+  let outcome;
+  if (platform === 'youtube') {
+    const token = headerValue(req, 'x-youtube-token');
+    if (!token) {
+      throw badRequest('No YouTube token available. Add your YouTube access token in Settings (x-youtube-token) to publish.');
+    }
+    if (!renderFile) throw badRequest('Render the video first — there is no rendered MP4 to upload to YouTube.');
+    outcome = await social.publishYouTube({ token, filePath: renderFile, title, description, tags, hashtags });
+  } else if (platform === 'instagram') {
+    const token = headerValue(req, 'x-instagram-token');
+    const igUserId = headerValue(req, 'x-instagram-user-id');
+    if (!token || !igUserId) {
+      throw badRequest('Instagram publishing needs both an access token and your Instagram user id in Settings (x-instagram-token and x-instagram-user-id).');
+    }
+    const videoUrl = typeof body.videoUrl === 'string' ? body.videoUrl.trim() : '';
+    let publicUrl = null;
+    try {
+      const parsed = new URL(videoUrl);
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:')
+        && !['localhost', '127.0.0.1', '::1'].includes(parsed.hostname)) {
+        publicUrl = parsed.toString();
+      }
+    } catch { /* not a URL */ }
+    if (!publicUrl) {
+      throw badRequest(
+        'Instagram needs a public video URL: Meta fetches the MP4 itself, so a local render cannot be uploaded directly. ' +
+        'Host the rendered MP4 at a public https URL and send it as videoUrl.');
+    }
+    outcome = await social.publishInstagram({ token, igUserId, videoUrl: publicUrl, title, description, hashtags });
+  } else {
+    const token = headerValue(req, 'x-facebook-token');
+    const pageId = headerValue(req, 'x-facebook-page-id');
+    if (!token || !pageId) {
+      throw badRequest('Facebook publishing needs both a Page access token and your Facebook page id in Settings (x-facebook-token and x-facebook-page-id).');
+    }
+    if (!renderFile) throw badRequest('Render the video first — there is no rendered MP4 to upload to Facebook.');
+    outcome = await social.publishFacebook({ token, pageId, filePath: renderFile, title, description, hashtags });
+  }
+
+  project.published[platform] = { id: outcome.id, url: outcome.url || null, at: new Date().toISOString() };
+  project.status = 'published';
+  saveDb(db);
+  res.json({ ok: true, platform, id: outcome.id, url: outcome.url || null });
+}));
+
+// ---------- Settings ----------
+function settingsView(db, req) {
+  const cfg = llmConfig(req);
+  return {
+    ...db.settings,
+    geminiConfigured: geminiConfigured(req, cfg), // status only — a key itself is never exposed
+    llmConfigured: cfg.configured,
+    provider: cfg.provider,
+    serverKeyConfigured: llm.serverKeyConfigured(),
+    ttsModel: llm.TTS_MODEL,
+    textModel: llm.TEXT_MODEL,
+  };
+}
+app.get('/api/settings', wrap(async (req, res) => {
+  res.json(settingsView(loadDb(), req));
 }));
 
 app.put('/api/settings', wrap(async (req, res) => {
   const db = loadDb();
-  const allowed = ['language', 'format', 'voice', 'requireGenerationApproval', 'requirePublishingApproval'];
-  for (const key of allowed) {
-    if (key in (req.body || {})) db.settings[key] = req.body[key];
+  const body = req.body || {};
+  const stringFields = { language: 10, format: 10, voice: 40, tone: 60, subtitleStyle: 40 };
+  for (const [key, max] of Object.entries(stringFields)) {
+    if (key in body) {
+      const value = cleanString(body[key], max);
+      if (value !== undefined && (key !== 'format' || FORMATS[value])) db.settings[key] = value;
+    }
+  }
+  if ('creativity' in body) {
+    const value = cleanCreativity(body.creativity);
+    if (value !== undefined) db.settings.creativity = value;
+  }
+  if ('sceneCount' in body) {
+    db.settings.sceneCount = clampInt(body.sceneCount, 1, 30, db.settings.sceneCount || 6);
+  }
+  for (const key of ['requireGenerationApproval', 'requirePublishingApproval']) {
+    if (key in body) db.settings[key] = Boolean(body[key]);
   }
   saveDb(db);
-  res.json(db.settings);
+  res.json(settingsView(db, req));
 }));
 
-app.get('/api/health', (req, res) => res.json({ ok: true, geminiConfigured: geminiConfigured(req) }));
+// Unknown API routes: JSON 404 (never the SPA/static fallback).
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: `Unknown API route: ${req.method} ${req.originalUrl}` });
+});
 
 const PORT = process.env.PORT || 3000;
 if (require.main === module) app.listen(PORT, () => {
   console.log(`Fully Automated AI Video Production Studio running at http://localhost:${PORT}`);
-  console.log(gemini.hasKey()
-    ? 'Gemini: server fallback key configured (users may also bring their own key in Settings)'
-    : 'Gemini: no server key — users can bring their own key in Settings; otherwise offline template mode');
+  console.log(llm.serverKeyConfigured()
+    ? 'LLM: server fallback Gemini key configured (users may also bring their own key in Settings)'
+    : 'LLM: no server key — users can bring their own key in Settings; otherwise offline template mode');
 });
 
 module.exports = app;
