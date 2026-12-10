@@ -234,7 +234,8 @@ const TONES = [
   ['educational', 'Educational'], ['inspirational', 'Inspirational'], ['serious', 'Serious'],
 ];
 const SUBTITLE_STYLES = [
-  ['pill', 'Pill (Hindi subtitle bar)'], ['bold', 'Bold captions'], ['karaoke', 'Karaoke highlight'],
+  ['pill', 'Pill (Hindi subtitle bar)'], ['top-pill', 'Top pill (label style)'],
+  ['bold', 'Bold captions'], ['karaoke', 'Karaoke highlight'],
   ['minimal', 'Minimal'], ['none', 'No subtitles'],
 ];
 const VOICE_GROUPS = [
@@ -254,6 +255,166 @@ function fillOptionSelects() {
   });
 }
 
+/* ---------------- video templates ---------------- */
+let VIDEO_TEMPLATES = [];
+let TEMPLATE_CATEGORIES = [];
+let selectedTemplateId = 'hindi-explainer';
+let templateCategory = 'All';
+let webgpuSupport = null; // null = unknown, true/false after detect()
+
+function templateById(id) {
+  return VIDEO_TEMPLATES.find((t) => t.id === id) || null;
+}
+function templateSwatchHTML(t) {
+  const pal = t.palette || {};
+  const bg = Array.isArray(pal.bg) ? pal.bg : ['#0b1d3a', '#123b6d'];
+  const dots = [pal.accent, pal.accent2, pal.ink].filter(Boolean)
+    .map((c) => `<span style="background:${esc(c)}"></span>`).join('');
+  return `<div class="tpl-swatch" style="background:linear-gradient(135deg, ${esc(bg[0])}, ${esc(bg[1] || bg[0])} 60%, ${esc(pal.accent || '#7c5cff')})">
+    <span class="tpl-dots">${dots}</span></div>`;
+}
+function templateCardHTML(t) {
+  const selected = t.id === selectedTemplateId;
+  return `<button type="button" class="template-card${selected ? ' selected' : ''}"
+      data-template-id="${esc(t.id)}" role="radio" aria-checked="${selected}">
+    <span class="tpl-check">${icon('checkmark')}</span>
+    ${templateSwatchHTML(t)}
+    <span class="tpl-head">${icon(t.icon || 'layers')}
+      <span><span class="tpl-name">${esc(t.name)}</span><br>
+      <span class="tpl-cat">${esc(t.category || '')}</span></span></span>
+    <span class="tpl-desc">${esc(t.description || '')}</span>
+    <span class="tpl-chips">
+      <span class="tpl-chip">${esc(t.durationSec)}s</span>
+      <span class="tpl-chip">${esc(t.format)}</span>
+      <span class="tpl-chip">${esc(t.sceneCount)} scenes</span>
+      <span class="tpl-chip">${esc((t.transition && t.transition.style) || 'fade')} transitions</span>
+      <span class="tpl-chip">${esc(t.captionStyle || 'pill')} captions</span>
+    </span>
+  </button>`;
+}
+function filteredTemplates() {
+  const query = ($('templateSearch') ? $('templateSearch').value : '').trim().toLowerCase();
+  return VIDEO_TEMPLATES.filter((t) => {
+    if (templateCategory !== 'All' && t.category !== templateCategory) return false;
+    if (!query) return true;
+    return `${t.name} ${t.description} ${t.category} ${t.mode}`.toLowerCase().includes(query);
+  });
+}
+function renderTemplateGrids() {
+  const quick = $('qTemplateGrid');
+  if (quick) {
+    quick.innerHTML = VIDEO_TEMPLATES.length
+      ? VIDEO_TEMPLATES.map(templateCardHTML).join('')
+      : '<p class="hint">Loading templates…</p>';
+  }
+  const gallery = $('templateGallery');
+  if (gallery) {
+    const list = filteredTemplates();
+    gallery.innerHTML = list.length ? list.map(templateCardHTML).join('')
+      : emptyHTML('layers', 'No templates match that search. Try another category.');
+    const note = $('templateGalleryNote');
+    if (note) {
+      const t = templateById(selectedTemplateId);
+      note.textContent = t
+        ? `Selected: ${t.name} — ${t.durationSec}s, ${t.format}, ${t.sceneCount} scenes, ${t.musicMood} music mood. Click a template to use it in Quick Generate.`
+        : '';
+    }
+  }
+  const cats = $('templateCategories');
+  if (cats && TEMPLATE_CATEGORIES.length) {
+    cats.innerHTML = ['All', ...TEMPLATE_CATEGORIES].map((c) =>
+      `<button type="button" data-template-category="${esc(c)}" class="${c === templateCategory ? 'active' : ''}">${esc(c)}</button>`).join('');
+  }
+  const note = $('qTemplateNote');
+  const t = templateById(selectedTemplateId);
+  if (note && t) {
+    note.textContent = `${t.name}: ${t.description} Beats: ${(t.beats || []).map((b) => b.label).join(' → ')}.`;
+  }
+}
+function applyTemplateToQuickForm(t) {
+  if (!t) return;
+  if ($('qLanguage')) $('qLanguage').value = t.language || 'hi';
+  if ($('qMode')) $('qMode').value = t.mode || 'explainer';
+  if ($('qTone')) $('qTone').value = t.tone || 'dramatic';
+  if ($('qCreativity')) {
+    $('qCreativity').value = t.creativity ?? 0.7;
+    $('qCreativityOut').textContent = $('qCreativity').value;
+  }
+  if ($('qDuration')) {
+    $('qDuration').value = t.durationSec || 60;
+    $('qDurationOut').textContent = `${$('qDuration').value}s`;
+  }
+  if ($('qSceneCount')) $('qSceneCount').value = t.sceneCount || 8;
+  if ($('qVoice') && t.voice) $('qVoice').value = t.voice;
+  if ($('qSubtitleStyle')) $('qSubtitleStyle').value = t.captionStyle || 'pill';
+  if (t.format) {
+    qFormat = t.format;
+    document.querySelectorAll('#qFormat button').forEach((b) =>
+      b.classList.toggle('active', b.dataset.value === qFormat));
+  }
+}
+function selectTemplate(id, { applyToQuick = true } = {}) {
+  const t = templateById(id);
+  if (!t) return;
+  selectedTemplateId = t.id;
+  if (applyToQuick) applyTemplateToQuickForm(t);
+  if ($('editorTemplate')) $('editorTemplate').value = t.id;
+  renderTemplateGrids();
+}
+async function loadVideoTemplates() {
+  if (VIDEO_TEMPLATES.length) { renderTemplateGrids(); return VIDEO_TEMPLATES; }
+  const data = await api('/api/video-templates');
+  VIDEO_TEMPLATES = Array.isArray(data.templates) ? data.templates : [];
+  TEMPLATE_CATEGORIES = Array.isArray(data.categories) ? data.categories : [];
+  const editorSel = $('editorTemplate');
+  if (editorSel) {
+    editorSel.innerHTML = VIDEO_TEMPLATES.map((t) =>
+      `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.category)})</option>`).join('');
+  }
+  if (!templateById(selectedTemplateId) && VIDEO_TEMPLATES.length) {
+    selectedTemplateId = VIDEO_TEMPLATES[0].id;
+  }
+  selectTemplate(selectedTemplateId);
+  return VIDEO_TEMPLATES;
+}
+document.addEventListener('click', (e) => {
+  const catBtn = e.target.closest('[data-template-category]');
+  if (catBtn) { templateCategory = catBtn.dataset.templateCategory; renderTemplateGrids(); return; }
+  const card = e.target.closest('[data-template-id]');
+  if (!card) return;
+  const inGallery = Boolean(card.closest('#templateGallery'));
+  selectTemplate(card.dataset.templateId);
+  if (inGallery) {
+    const t = templateById(selectedTemplateId);
+    toast(`Template selected: ${t ? t.name : selectedTemplateId}. Describe your idea to generate.`, 'success');
+    gotoSection('quick');
+  }
+});
+if ($('templateSearch')) {
+  $('templateSearch').addEventListener('input', () => renderTemplateGrids());
+}
+async function updateRendererNotes() {
+  let text;
+  if (window.WebGPURender && window.WebGPURender.isSupported()) {
+    const probe = await window.WebGPURender.detect().catch(() => ({ supported: false }));
+    webgpuSupport = Boolean(probe.supported);
+    text = webgpuSupport
+      ? 'WebGPU is available on this device — GPU transitions, glow and particles will be used.'
+      : 'WebGPU was detected but no GPU adapter is available — Canvas rendering will be used.';
+  } else {
+    webgpuSupport = false;
+    text = 'WebGPU is not available in this browser — Canvas character rendering will be used automatically.';
+  }
+  if ($('qRendererNote')) $('qRendererNote').textContent = text;
+  if ($('editorRendererNote')) $('editorRendererNote').textContent = text;
+}
+function rendererLabel(renderer) {
+  return { webgpu: 'WebGPU (GPU)', canvas: 'Canvas' }[renderer] || renderer || '';
+}
+function qualityLabel(quality) {
+  return { high: 'High 1080p', balanced: 'Balanced 720p', lite: 'Lite 540p', auto: 'Auto quality' }[quality] || quality || '';
+}
+
 /* ---------------- navigation ---------------- */
 function gotoSection(section) {
   document.querySelectorAll('#nav button').forEach((b) =>
@@ -266,6 +427,7 @@ function gotoSection(section) {
   if (section === 'settings') loadSettings().catch((e) => toast(e.message, 'error'));
   if (section === 'publishing') renderPublishStatus();
   if (section === 'editor' && currentProjectId) loadSubtitles().catch((e) => toast(e.message, 'error'));
+  if (section === 'templates') loadVideoTemplates().catch((e) => toast(e.message, 'error'));
 }
 document.querySelectorAll('#nav button').forEach((btn) =>
   btn.addEventListener('click', () => gotoSection(btn.dataset.section)));
@@ -1063,6 +1225,17 @@ async function loadSubtitles() {
     : (p.scenes || []).map((s, i) => ({ index: i + 1, text: s.narration || '' }));
   if (p.format) $('formatSelect').value = p.format;
   if (p.subtitleStyle) $('editorSubtitleStyle').value = p.subtitleStyle;
+  const tplId = p.templateId || (p.options && p.options.templateId);
+  if (tplId && $('editorTemplate')) {
+    await loadVideoTemplates().catch(() => {});
+    $('editorTemplate').value = tplId;
+    const t = templateById(tplId);
+    if (t && $('editorTemplateNote')) {
+      $('editorTemplateNote').textContent = `${t.name}: ${t.transition.style} transitions, ${t.captionStyle} captions, ${t.musicMood} music mood.`;
+    }
+  }
+  if (p.options && p.options.renderer && $('editorRenderer')) $('editorRenderer').value = p.options.renderer;
+  if (p.options && p.options.quality && $('editorQuality')) $('editorQuality').value = p.options.quality;
   $('subsOut').innerHTML = subs.length
     ? subs.map((s, i) => `<div class="item"><strong>Subtitle ${i + 1}</strong>
         <textarea class="sub-text" data-idx="${i}" style="margin-top:10px">${esc(s.text || '')}</textarea></div>`).join('')
@@ -1092,7 +1265,7 @@ function renderHTML(r) {
   const wide = r.format === '16:9' ? ' class="wide"' : '';
   return `<div class="item"><strong>Rendered</strong>
     <span class="tag green">${esc(r.format || '')}</span>
-    <span class="meta">${r.width && r.height ? `${r.width}x${r.height} · ` : ''}${r.durationSec ? `${r.durationSec}s` : ''}${r.engine ? ` · ${esc(engineLabel(r.engine))}` : ''}</span>
+    <span class="meta">${r.width && r.height ? `${r.width}x${r.height} · ` : ''}${r.durationSec ? `${r.durationSec}s` : ''}${r.engine ? ` · ${esc(engineLabel(r.engine))}` : ''}${r.renderer ? ` · ${esc(rendererLabel(r.renderer))}` : ''}${r.quality ? ` · ${esc(qualityLabel(r.quality))}` : ''}${r.templateId && templateById(r.templateId) ? ` · ${esc(templateById(r.templateId).name)} template` : ''}</span>
     <video controls src="${esc(r.url)}"${wide}></video>
     <div class="row" style="margin:14px 0 0">
       <a href="${esc(r.url)}" download><button class="primary small">${icon('download')}Download ${esc(String(r.url).split('.').pop().toUpperCase())}</button></a>
@@ -1123,7 +1296,8 @@ async function checkServerFfmpeg() {
 }
 function engineLabel(engine) {
   return { toon: 'Toon characters (server)', browser: 'characters (browser)',
-    'browser-toon': 'characters (browser)', ffmpeg: 'template cards (server)',
+    'browser-toon': 'characters (browser)', 'browser-webgpu': 'characters (WebGPU)',
+    'browser-template': 'template cards (browser)', ffmpeg: 'template cards (server)',
     template: 'template cards' }[engine] || engine || '';
 }
 async function maybeGenerateSceneImages(projectId, enabled) {
@@ -1151,7 +1325,7 @@ function browserRenderProgressHTML(percent, label) {
     <p class="hint" style="margin:0">This host has no server FFmpeg, so your browser is rendering the video. Keep this tab open and visible until it finishes.</p>
     <div class="browser-render-slot"></div></div>`;
 }
-async function browserRenderAndUpload(projectId, { format, subtitleStyle, container, project, engine } = {}) {
+async function browserRenderAndUpload(projectId, { format, subtitleStyle, container, project, engine, templateId, renderer, quality } = {}) {
   if (!window.BrowserRender || !window.BrowserRender.isSupported()) {
     throw new Error('Server rendering is unavailable on this host and this browser cannot record video. '
       + 'Try Chrome or Edge, or run the studio with Docker for server rendering.');
@@ -1175,17 +1349,32 @@ async function browserRenderAndUpload(projectId, { format, subtitleStyle, contai
     }
   };
   paint(0, 'preparing scenes…');
-  const rendered = await window.BrowserRender.renderProjectVideo(proj, {
+  await loadVideoTemplates().catch(() => {});
+  const tplId = templateId || proj.templateId || proj.options?.templateId || selectedTemplateId;
+  const template = templateById(tplId);
+  const renderOpts = {
     format: format || proj.options?.format,
     subtitleStyle: subtitleStyle || proj.options?.subtitleStyle,
     engine: engine === 'template' ? 'template' : 'toon',
+    template,
+    renderer: renderer || proj.options?.renderer || 'auto',
+    quality: quality || proj.options?.quality || 'auto',
     container: slot,
-    onProgress: ({ percent, sceneIndex, sceneCount }) =>
-      paint(percent, `scene ${sceneIndex + 1} of ${sceneCount} —`),
-  });
+    onProgress: ({ percent, sceneIndex, sceneCount, renderer: activeRenderer, quality: activeQuality }) =>
+      paint(percent, `scene ${sceneIndex + 1} of ${sceneCount} · ${rendererLabel(activeRenderer)} · ${qualityLabel(activeQuality)} —`),
+  };
+  const rendered = window.WebGPURender
+    ? await window.WebGPURender.renderWithFallback(proj, renderOpts)
+    : await window.BrowserRender.renderProjectVideo(proj, renderOpts);
+  if (rendered.fallbackFrom === 'webgpu') {
+    toast('WebGPU unavailable here — rendered with the Canvas character renderer instead.', 'info');
+  }
   paint(100, 'uploading your video…');
   const params = new URLSearchParams({
-    engine: engine === 'template' ? 'browser-template' : 'browser-toon',
+    engine: rendered.renderer === 'webgpu' ? 'browser-webgpu'
+      : engine === 'template' ? 'browser-template' : 'browser-toon',
+    renderer: rendered.renderer || 'canvas',
+    quality: rendered.quality || quality || 'auto',
     format: rendered.format,
     subtitleStyle: subtitleStyle || proj.options?.subtitleStyle || 'pill',
     durationSec: String(rendered.durationSec),
@@ -1238,7 +1427,11 @@ async function renderVideoSmart(projectId, opts = {}) {
     try {
       if (opts.serverRender) return await opts.serverRender();
       return await api(`/api/projects/${projectId}/render`, {
-        method: 'POST', body: { format, subtitleStyle, renderEngine: engine },
+        method: 'POST',
+        body: {
+          format, subtitleStyle, renderEngine: engine,
+          templateId: opts.templateId, renderer: opts.renderer, quality: opts.quality,
+        },
       });
     } catch (err) {
       const code = err.code || (err.data && err.data.code);
@@ -1250,6 +1443,7 @@ async function renderVideoSmart(projectId, opts = {}) {
   return browserRenderAndUpload(projectId, {
     format, subtitleStyle, container, project: opts.project,
     engine: engine === 'template' ? 'template' : 'toon',
+    templateId: opts.templateId, renderer: opts.renderer, quality: opts.quality,
   });
 }
 
@@ -1257,12 +1451,19 @@ $('renderBtn').addEventListener('click', async (e) => {
   if (!needProject()) return;
   $('renderOut').innerHTML = loadingHTML('Rendering — animated characters, subtitles and voiceover…');
   try {
+    const templateId = $('editorTemplate') ? $('editorTemplate').value : selectedTemplateId;
+    const renderer = $('editorRenderer') ? $('editorRenderer').value : 'auto';
+    const quality = $('editorQuality') ? $('editorQuality').value : 'auto';
+    await api(`/api/projects/${currentProjectId}`, {
+      method: 'PUT', body: { options: { templateId, renderer, quality } },
+    }).catch(() => {});
     const data = await withBusy(e.currentTarget, () => renderVideoSmart(currentProjectId, {
       format: $('formatSelect').value,
       subtitleStyle: $('editorSubtitleStyle').value,
       engine: $('editorRenderEngine').value,
       aiImages: $('editorAiImages').checked,
       container: $('renderOut'),
+      templateId, renderer, quality,
     }));
     $('renderOut').innerHTML = renderHTML(renderOf(data));
     const eng = (renderOf(data) || {}).engine || data.engine;
@@ -1554,10 +1755,13 @@ $('qStartBtn').addEventListener('click', async (e) => {
       subtitleStyle: $('qSubtitleStyle').value,
       renderEngine: $('qRenderEngine').value,
       aiImages: $('qAiImages').checked,
+      templateId: selectedTemplateId,
+      renderer: $('qRenderer') ? $('qRenderer').value : 'auto',
+      quality: $('qQuality') ? $('qQuality').value : 'auto',
     }));
     if (runId !== qRunSeq) return;
     q = {
-      runId, project, projectId: project.id,
+      runId, project, projectId: project.id, templateId: selectedTemplateId,
       auto: $('qAutoApprove').checked,
       states: {}, seo: [], videoUrl: '', scriptSections: [], scenes: [],
     };
@@ -1592,6 +1796,9 @@ async function runRenderStage(index, runId) {
       container: $('qBrowserRender'),
       project: projectHint,
       engine: qEngine() === 'template' ? 'template' : 'toon',
+      templateId: q.templateId || selectedTemplateId,
+      renderer: $('qRenderer') ? $('qRenderer').value : 'auto',
+      quality: $('qQuality') ? $('qQuality').value : 'auto',
     });
     const fresh = await api(`/api/projects/${q.projectId}`).catch(() => null);
     return { stage: 'render', status: 'done', result: render, project: (fresh && (fresh.project || fresh)) || q.project };
@@ -1618,7 +1825,13 @@ async function runRenderStage(index, runId) {
       return await browserFallback(proj);
     }
     const data = await api(`/api/projects/${q.projectId}/pipeline/render`, {
-      method: 'POST', body: { renderEngine: qEngine() },
+      method: 'POST',
+      body: {
+        renderEngine: qEngine(),
+        templateId: q.templateId || selectedTemplateId,
+        renderer: $('qRenderer') ? $('qRenderer').value : 'auto',
+        quality: $('qQuality') ? $('qQuality').value : 'auto',
+      },
     });
     if (data && data.status === 'error'
       && (data.code === 'FFMPEG_MISSING' || data.code === 'TOON_UNAVAILABLE'
@@ -1665,6 +1878,7 @@ async function runStage(index, opts = {}) {
       data = await api(`/api/projects/${q.projectId}/pipeline/${stage.id}`, {
         method: 'POST',
         body: {
+          templateId: q.templateId || selectedTemplateId,
           ...(stage.id === 'voiceover' ? { voice: $('qVoice').value } : {}),
           ...(opts.useTemplate ? { useTemplate: true } : { ai: true }),
         },
@@ -1785,7 +1999,9 @@ function showStageReview(index, status, data) {
   $('qStagePanel').innerHTML = `<div class="glass review-card">
     <div class="review-head">${icon(stage.icon)}<h2>Review: ${stage.label}</h2>
       <span class="tag ${status === 'skipped' ? 'amber' : 'green'}">${status === 'skipped' ? 'Skipped' : 'Ready'}</span>
-      <span class="tag">Stage ${index + 1} of ${Q_STAGES.length}</span></div>
+      <span class="tag">Stage ${index + 1} of ${Q_STAGES.length}</span>
+      ${templateById(q.templateId || selectedTemplateId)
+        ? `<span class="tag">${esc(templateById(q.templateId || selectedTemplateId).name)} template</span>` : ''}</div>
     <p class="hint">Approve to continue, edit the fields inline, or regenerate just this stage.</p>
     <div id="qReviewBody">${stageReviewBody(stage, status, data)}</div>
     <div class="review-actions">
@@ -1855,8 +2071,10 @@ function showFinal() {
   const title = qProjectField('topic') || qProjectField('prompt') || 'Your video';
   $('qFinal').innerHTML = `<div class="glass review-card" style="margin-top:6px">
     <div class="review-head">${icon('trophy')}<h2>Your video is ready</h2><span class="tag green">Pipeline complete</span></div>
-    <p class="hint">${esc(title)}${(q.project && q.project.render && q.project.render.engine)
-      ? ` · Rendered with ${esc(engineLabel(q.project.render.engine))}` : ''}</p>
+    <p class="hint">${esc(title)}${templateById(q.templateId || selectedTemplateId)
+      ? ` · ${esc(templateById(q.templateId || selectedTemplateId).name)} template` : ''}${(q.project && q.project.render && q.project.render.engine)
+      ? ` · Rendered with ${esc(engineLabel(q.project.render.engine))}` : ''}${(q.project && q.project.render && q.project.render.quality)
+      ? ` · ${esc(qualityLabel(q.project.render.quality))}` : ''}</p>
     <div class="final-layout">
       <div>
         ${q.videoUrl
@@ -1913,6 +2131,10 @@ function showFinal() {
   bindRange('setCreativity', 'setCreativityOut');
   updateKeyIndicator();
   renderKeyStatuses();
+  loadVideoTemplates().catch(() => {
+    if ($('qTemplateGrid')) $('qTemplateGrid').innerHTML = '<p class="hint">Templates could not be loaded — Quick Generate still works with manual options.</p>';
+  });
+  updateRendererNotes().catch(() => {});
   await loadProviders();
   renderKeyStatuses();
   try {
@@ -1938,6 +2160,12 @@ function showFinal() {
     }
     if (s.sceneCount) { $('qSceneCount').value = s.sceneCount; $('sceneCountInput').value = s.sceneCount; }
     if (s.subtitleStyle) { $('qSubtitleStyle').value = s.subtitleStyle; $('editorSubtitleStyle').value = s.subtitleStyle; }
+    if (s.renderer) { if ($('qRenderer')) $('qRenderer').value = s.renderer; if ($('editorRenderer')) $('editorRenderer').value = s.renderer; }
+    if (s.quality) { if ($('qQuality')) $('qQuality').value = s.quality; if ($('editorQuality')) $('editorQuality').value = s.quality; }
+    if (s.templateId) {
+      await loadVideoTemplates().catch(() => {});
+      if (templateById(s.templateId)) selectTemplate(s.templateId, { applyToQuick: false });
+    }
   } catch { /* defaults in the form are fine */ }
   updateKeyIndicator();
   try {

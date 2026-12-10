@@ -21,6 +21,16 @@
  *    background (dark overlay) instead of the drawn set.
  *  - 'template': the original animated gradient scene-card look.
  *
+ * Video templates (lib/video-templates.js, fetched via
+ * GET /api/video-templates) can be passed as opts.template: palette,
+ * transition style/duration, caption style, typography scale and
+ * progress-bar colours then follow the template. Rendering quality
+ * (opts.quality: auto|high|balanced|lite) caps the internal canvas
+ * resolution to keep load low; frames are paced to 30fps and the
+ * clock pauses while the tab is hidden. The WebGPU renderer
+ * (public/webgpu-render.js) reuses prepareRender/recordCanvas and the
+ * scene drawing functions through BrowserRender._internals.
+ *
  * No external assets or fonts; everything is drawn with canvas shapes.
  */
 (function () {
@@ -42,6 +52,106 @@
   ];
   const FONT = '"Segoe UI", system-ui, -apple-system, Roboto, "Noto Sans Devanagari", "Noto Sans", Arial, sans-serif';
   const MAX_DURATION_SEC = 240;
+  const FPS = 30;
+
+  /* ------------------------------------------------------------------ */
+  /* Quality / low-load controls                                         */
+  /* ------------------------------------------------------------------ */
+  // Internal render scale per quality. Balanced (720x1280 for 9:16) is
+  // the sweet spot: sharp on phones, roughly half the pixels of High.
+  const QUALITY_SCALES = { high: 1, balanced: 2 / 3, lite: 0.5 };
+  const QUALITY_BITRATES = { high: 10_000_000, balanced: 6_000_000, lite: 3_500_000 };
+
+  /**
+   * Resolve 'auto' quality from device hints (injectable for tests).
+   * Unknown devices get Balanced, never High, to keep load low.
+   */
+  function resolveQuality(quality, env) {
+    const q = String(quality || 'auto').toLowerCase();
+    if (QUALITY_SCALES[q]) return q;
+    const e = env || (typeof navigator !== 'undefined' ? navigator : {});
+    const mem = Number(e.deviceMemory) || 0;
+    const cores = Number(e.hardwareConcurrency) || 0;
+    if ((mem && mem <= 2) || (cores && cores <= 2)) return 'lite';
+    if (mem >= 8 && cores >= 8) return 'high';
+    return 'balanced';
+  }
+
+  /** Internal canvas size for a format at a resolved quality. */
+  function internalSize(format, quality) {
+    const base = FORMATS[format] || FORMATS['9:16'];
+    const scale = QUALITY_SCALES[resolveQuality(quality)] || QUALITY_SCALES.balanced;
+    const even = (n) => Math.max(2, Math.round(n / 2) * 2);
+    return { width: even(base.width * scale), height: even(base.height * scale), scale };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Template transitions + caption timing                               */
+  /* ------------------------------------------------------------------ */
+  const TRANSITION_STYLES = ['fade', 'slide', 'zoom', 'wipe', 'none'];
+
+  /** Normalised transition for a template (defaults: 0.45s fade). */
+  function templateTransition(template) {
+    const t = (template && template.transition) || {};
+    const style = TRANSITION_STYLES.includes(String(t.style || '').toLowerCase())
+      ? String(t.style).toLowerCase() : 'fade';
+    const durationSec = Math.min(1.2, Math.max(0.15, Number(t.durationSec) || 0.45));
+    return { style, durationSec };
+  }
+
+  /**
+   * Eased transition progress (0..1) for the incoming scene, or null
+   * when no transition is active at this point in the scene.
+   */
+  function transitionProgress(localT, duration, template, hasNext) {
+    if (!hasNext) return null;
+    const { style, durationSec } = templateTransition(template);
+    if (style === 'none') return null;
+    const remaining = duration - localT;
+    if (remaining >= durationSec || remaining < 0) return null;
+    return { style, progress: easeInOut(1 - remaining / durationSec) };
+  }
+
+  /** Caption entrance/exit alpha: fade+settle in, gentle fade out. */
+  function captionAlpha(localT, duration) {
+    const enter = easeOut(localT / 0.35);
+    const remaining = duration - localT;
+    const exit = remaining < 0.3 ? Math.max(0, remaining / 0.3) : 1;
+    return Math.min(enter, exit);
+  }
+
+  /**
+   * Draw the current scene, then the next scene through the template
+   * transition (fade/slide/zoom/wipe) when one is active. drawScene
+   * is (index, localT, globalProgress) => void and must honour
+   * ctx.globalAlpha/transforms, which both scene engines do.
+   */
+  function drawSceneTransition(ctx, W, H, drawScene, index, localT, duration, template, globalProgress, sceneCount) {
+    drawScene(index, localT, globalProgress);
+    const tr = transitionProgress(localT, duration, template, index + 1 < sceneCount);
+    if (!tr) return;
+    const p = tr.progress;
+    ctx.save();
+    if (tr.style === 'fade') {
+      ctx.globalAlpha = p;
+    } else if (tr.style === 'slide') {
+      // Subtle editorial slide: small offset + fade, never a full swipe.
+      ctx.globalAlpha = Math.min(1, p * 1.6);
+      ctx.translate((1 - p) * W * 0.16, 0);
+    } else if (tr.style === 'zoom') {
+      ctx.globalAlpha = p;
+      const scale = 1.05 - 0.05 * p;
+      ctx.translate(W / 2, H / 2);
+      ctx.scale(scale, scale);
+      ctx.translate(-W / 2, -H / 2);
+    } else if (tr.style === 'wipe') {
+      ctx.beginPath();
+      ctx.rect(0, 0, W * p, H);
+      ctx.clip();
+    }
+    drawScene(index + 1, 0, globalProgress);
+    ctx.restore();
+  }
 
   /* ------------------------------------------------------------------ */
   /* Toon direction enums                                                */
@@ -396,7 +506,7 @@
   }
 
   /** Subtitle pill styles: pill/classic/top-pill/minimal/bold/karaoke/none. */
-  function drawSubtitles(ctx, W, H, scene, subtitleStyle, progress, alpha) {
+  function drawSubtitles(ctx, W, H, scene, subtitleStyle, progress, alpha, scale) {
     const style = String(subtitleStyle || 'pill').toLowerCase();
     const narration = String(scene.narration || '').trim();
     if (!narration || style === 'none' || style === 'off') return;
@@ -404,7 +514,7 @@
     const bold = style === 'bold';
     const minimal = style === 'minimal';
     const top = style === 'top-pill';
-    const subSize = Math.round(W / (bold ? 21 : minimal ? 30 : 26));
+    const subSize = Math.round((W / (bold ? 21 : minimal ? 30 : 26)) * (Number(scale) || 1));
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.font = `${bold ? 800 : 700} ${subSize}px ${FONT}`;
@@ -458,16 +568,17 @@
     ctx.restore();
   }
 
-  function drawProgressBar(ctx, W, H, globalProgress, alpha) {
+  function drawProgressBar(ctx, W, H, globalProgress, alpha, template) {
     const barH = Math.max(6, Math.round(H * 0.005));
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.fillStyle = 'rgba(255,255,255,0.14)';
     ctx.fillRect(0, H - barH, W, barH);
+    const pal = (template && template.palette) || {};
     const barGrad = ctx.createLinearGradient(0, 0, W, 0);
-    barGrad.addColorStop(0, '#7c5cff');
-    barGrad.addColorStop(0.52, '#4f7cff');
-    barGrad.addColorStop(1, '#22d3ee');
+    barGrad.addColorStop(0, pal.accent || '#7c5cff');
+    barGrad.addColorStop(0.52, pal.accent2 || '#4f7cff');
+    barGrad.addColorStop(1, pal.accent2 || '#22d3ee');
     ctx.fillStyle = barGrad;
     ctx.fillRect(0, H - barH, W * clamp01(globalProgress), barH);
     ctx.restore();
@@ -477,9 +588,12 @@
   /* Template engine (original gradient scene cards)                     */
   /* ------------------------------------------------------------------ */
 
-  function drawTemplateScene(ctx, W, H, scene, index, sceneCount, localT, duration, topic, subtitleStyle, globalProgress) {
+  function drawTemplateScene(ctx, W, H, scene, index, sceneCount, localT, duration, topic, subtitleStyle, globalProgress, template) {
     const baseAlpha = ctx.globalAlpha;
-    const [c1, c2, accent] = GRADIENTS[index % GRADIENTS.length];
+    const tplPal = (template && template.palette) || null;
+    const [c1, c2, accent] = tplPal && Array.isArray(tplPal.bg)
+      ? [tplPal.bg[0], tplPal.bg[1] || tplPal.bg[0], tplPal.accent || '#7c5cff']
+      : GRADIENTS[index % GRADIENTS.length];
     const progress = duration > 0 ? Math.min(1, localT / duration) : 0;
 
     // Background gradient with a slow pan.
@@ -487,7 +601,7 @@
     const bg = ctx.createLinearGradient(pan, 0, W + pan, H);
     bg.addColorStop(0, c1);
     bg.addColorStop(0.55, c2);
-    bg.addColorStop(1, '#05070f');
+    bg.addColorStop(1, (tplPal && tplPal.bg && tplPal.bg[2]) || '#05070f');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
@@ -538,7 +652,8 @@
     ctx.save();
     ctx.globalAlpha = baseAlpha * enter;
     ctx.translate(0, slide);
-    const titleSize = Math.round(W / 10.5);
+    const titleScale = (template && template.typography && Number(template.typography.titleScale)) || 1;
+    const titleSize = Math.round((W / 10.5) * titleScale);
     ctx.font = `800 ${titleSize}px ${FONT}`;
     const titleLines = wrapLines(ctx, scene.onScreenText || topic || '', W - margin * 2, 4);
     const titleLineH = titleSize * 1.16;
@@ -583,8 +698,10 @@
     }
     ctx.restore();
 
-    drawSubtitles(ctx, W, H, scene, subtitleStyle, progress, baseAlpha * Math.min(1, enter + 0.2));
-    drawProgressBar(ctx, W, H, globalProgress, baseAlpha);
+    const typeScale = (template && template.typography && Number(template.typography.scale)) || 1;
+    drawSubtitles(ctx, W, H, scene, subtitleStyle, progress,
+      baseAlpha * captionAlpha(localT, duration), typeScale);
+    drawProgressBar(ctx, W, H, globalProgress, baseAlpha, template);
   }
 
   /* ------------------------------------------------------------------ */
@@ -2106,7 +2223,7 @@
    * second character, prop placement) so frames are stable and the
    * same project always renders identically.
    */
-  function makeScenePlan(scene, index, topic, image) {
+  function makeScenePlan(scene, index, topic, image, template) {
     const direction = deriveDirection(scene, index, topic);
     const seed = hashSeed(`${topic || ''}|${index}|toon`);
     const rng = mulberry32(seed);
@@ -2117,7 +2234,9 @@
     // big prop already fills the frame.
     const secondPresent = rng() < (bigProp ? 0.18 : 0.45)
       || direction.character === 'officer';
-    const secondPool = ['friend', 'officer', 'woman', 'merchant', 'elder', 'hero']
+    const tplCast = template && Array.isArray(template.characters) && template.characters.length
+      ? template.characters : null;
+    const secondPool = (tplCast || ['friend', 'officer', 'woman', 'merchant', 'elder', 'hero'])
       .filter((name) => name !== direction.character);
     const second = secondPresent ? {
       type: secondPool[Math.floor(rng() * secondPool.length)],
@@ -2125,16 +2244,29 @@
       action: ['talk', 'wave', 'point', 'think', 'shrug', 'hold'][Math.floor(rng() * 6)],
       seed: Math.floor(rng() * 0xffffffff),
     } : null;
+    // Template palette: accent always follows the template; the sky
+    // follows it on dark sets (studio/night) so daytime scenes keep
+    // their natural light while the video still reads as one brand.
+    let palette = BG_PALETTES[direction.background][paletteVariant];
+    const tplPal = template && template.palette;
+    if (tplPal) {
+      palette = { ...palette, accent: tplPal.accent || palette.accent };
+      if ((direction.background === 'studio' || direction.background === 'night')
+        && Array.isArray(tplPal.sky) && tplPal.sky.length >= 2) {
+        palette.sky = [tplPal.sky[0], tplPal.sky[1]];
+      }
+    }
     return {
       scene,
       index,
       direction,
       seed,
       charSeed,
-      palette: BG_PALETTES[direction.background][paletteVariant],
+      palette,
       second,
       propSide: rng() < 0.5 ? -1 : 1,
       image: image || null,
+      template: template || null,
     };
   }
 
@@ -2333,9 +2465,11 @@
     drawSpeechBubble(ctx, W, H, scene.onScreenText || topic,
       mainTargetX, groundY - charH * 0.92, charH * 0.175,
       localT, baseAlpha, plan.palette.accent, topPillSubtitle ? H * 0.085 : 0);
+    const tpl = plan.template || null;
+    const typeScale = (tpl && tpl.typography && Number(tpl.typography.scale)) || 1;
     drawSubtitles(ctx, W, H, scene, subtitleStyle, progress,
-      baseAlpha * Math.min(1, uiEnter + 0.2));
-    drawProgressBar(ctx, W, H, globalProgress, baseAlpha);
+      baseAlpha * captionAlpha(localT, duration), typeScale);
+    drawProgressBar(ctx, W, H, globalProgress, baseAlpha, tpl);
   }
 
   /** Preload scene background images; failures resolve to null. */
@@ -2361,19 +2495,29 @@
    *                        engine: 'toon' (default) | 'template' }
    * @returns {Promise<{blob, mimeType, ext, durationSec, width, height, format}>}
    */
-  async function renderProjectVideo(project, opts = {}) {
+  /**
+   * Shared render preparation for the Canvas2D and WebGPU renderers:
+   * resolves format/template/quality, scene timing (voiceover-matched),
+   * toon plans and background images, and decodes the voiceover.
+   * opts: { format, subtitleStyle, engine: 'toon'|'template',
+   *         template (video template object), quality }
+   */
+  async function prepareRender(project, opts = {}) {
     if (!isSupported()) {
       throw new Error('This browser cannot record video (MediaRecorder unavailable). '
         + 'Try Chrome or Edge, or run the studio with Docker for server rendering.');
     }
     const format = FORMATS[opts.format] ? opts.format : (project.options?.format || '9:16');
-    const { width: W, height: H } = FORMATS[format];
-    const subtitleStyle = opts.subtitleStyle || project.options?.subtitleStyle || 'pill';
+    const template = opts.template || null;
+    const quality = resolveQuality(opts.quality || project.options?.quality || 'auto');
+    const size = internalSize(format, quality);
+    const subtitleStyle = opts.subtitleStyle || project.options?.subtitleStyle
+      || (template && template.captionStyle) || 'pill';
     const engine = (opts.engine || project.options?.engine) === 'template' ? 'template' : 'toon';
     const scenes = (project.scenes && project.scenes.length)
       ? project.scenes
       : [{ onScreenText: project.topic || 'Untitled', narration: '', durationSec: 10 }];
-    let durations = scenes.map((s) => Math.min(30, Math.max(2.5, Number(s.durationSec) || 8)));
+    let durations = scenes.map((sc) => Math.min(30, Math.max(2.5, Number(sc.durationSec) || 8)));
     let total = durations.reduce((a, b) => a + b, 0);
 
     // Voiceover audio (optional): decode first so timing can match it.
@@ -2407,29 +2551,39 @@
     // Toon plans + background images are resolved before recording so
     // the first recorded frame is already the finished look.
     const images = engine === 'toon' ? await preloadSceneImages(scenes) : scenes.map(() => null);
-    const plans = scenes.map((scene, i) => makeScenePlan(scene, i, project.topic, images[i]));
+    const plans = scenes.map((scene, i) => makeScenePlan(scene, i, project.topic, images[i], template));
 
-    const canvas = document.createElement('canvas');
-    canvas.width = W;
-    canvas.height = H;
-    canvas.className = 'browser-render-canvas';
-    if (opts.container) {
-      opts.container.innerHTML = '';
-      opts.container.appendChild(canvas);
-    }
-    const ctx = canvas.getContext('2d');
-
-    const drawFrame = (index, localT, globalProgress) => {
-      if (engine === 'template') {
-        drawTemplateScene(ctx, W, H, scenes[index], index, scenes.length,
-          localT, durations[index], project.topic, subtitleStyle, globalProgress);
-      } else {
-        drawToonScene(ctx, W, H, plans[index], scenes.length,
-          localT, durations[index], project.topic, subtitleStyle, globalProgress);
-      }
+    return {
+      project, format, template, quality,
+      width: size.width, height: size.height,
+      outputWidth: FORMATS[format].width, outputHeight: FORMATS[format].height,
+      subtitleStyle, engine, scenes, durations, starts, total, plans,
+      audioCtx, audioBuffer,
     };
+  }
 
-    const stream = canvas.captureStream(30);
+  /** Scene index + local time for an elapsed time (binary-search free, scenes are few). */
+  function sceneAt(prepared, elapsed) {
+    const { starts, durations, scenes } = prepared;
+    let index = starts.findIndex((start, i) => elapsed < start + durations[i]);
+    if (index === -1) index = scenes.length - 1;
+    return { index, localT: Math.max(0, elapsed - starts[index]) };
+  }
+
+  /**
+   * Record a canvas to a video blob with voiceover mixing.
+   * drawAt(elapsedSec) paints one frame. Low-load behaviour: frames
+   * are paced to 30fps (rAF ticks in between are skipped), the clock
+   * and audio pause while the tab is hidden, and the bitrate follows
+   * the resolved quality. Shared by Canvas2D and WebGPU renderers so
+   * capture/upload behaviour is identical.
+   */
+  async function recordCanvas(canvas, prepared, drawAt, opts = {}) {
+    const { total, scenes, quality } = prepared;
+    let { audioCtx } = prepared;
+    const { audioBuffer } = prepared;
+
+    const stream = canvas.captureStream(FPS);
     // Audio track: real voiceover, or a silent track for player compatibility.
     if (!audioCtx) {
       try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch { audioCtx = null; }
@@ -2461,55 +2615,67 @@
     const mimeType = pickMimeType();
     const recorder = new MediaRecorder(stream, {
       ...(mimeType ? { mimeType } : {}),
-      videoBitsPerSecond: 10_000_000,
+      videoBitsPerSecond: QUALITY_BITRATES[quality] || QUALITY_BITRATES.balanced,
       audioBitsPerSecond: 160_000,
     });
     const chunks = [];
     recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
     const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
-
     const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : () => {};
+
     // Paint the first frame before recording starts.
-    drawFrame(0, 0, 0);
+    drawAt(0);
 
     recorder.start(250);
-    const startedAt = performance.now();
     if (audioSource) {
       try { audioSource.start(); } catch { /* already started */ }
     }
 
+    // Active-time clock: hidden-tab time does not advance the video
+    // (audio suspends with it), so narration stays in sync.
+    let elapsed = 0;
+    let lastTick = performance.now();
+    let lastDraw = 0;
+    const frameInterval = 1000 / FPS;
     await new Promise((resolve) => {
-      const frame = () => {
-        const elapsed = (performance.now() - startedAt) / 1000;
-        if (elapsed >= total) { resolve(); return; }
-        let index = starts.findIndex((start, i) => elapsed < start + durations[i]);
-        if (index === -1) index = scenes.length - 1;
-        const localT = elapsed - starts[index];
-        drawFrame(index, localT, elapsed / total);
-        // Crossfade into the next scene in the last 0.4s.
-        const remaining = durations[index] - localT;
-        if (remaining < 0.4 && index + 1 < scenes.length) {
-          ctx.save();
-          ctx.globalAlpha = 1 - remaining / 0.4;
-          drawFrame(index + 1, 0, elapsed / total);
-          ctx.restore();
+      const frame = (now) => {
+        const tick = typeof now === 'number' ? now : performance.now();
+        const deltaMs = tick - lastTick;
+        lastTick = tick;
+        if (typeof document !== 'undefined' && document.hidden) {
+          if (audioCtx && audioCtx.state === 'running') audioCtx.suspend().catch(() => {});
+          requestAnimationFrame(frame);
+          return;
         }
-        onProgress({
-          percent: Math.min(100, Math.round((elapsed / total) * 100)),
-          sceneIndex: index,
-          sceneCount: scenes.length,
-          elapsedSec: elapsed,
-          totalSec: total,
-        });
+        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+        elapsed += Math.min(deltaMs, 250) / 1000;
+        if (elapsed >= total) { resolve(); return; }
+        if (tick - lastDraw >= frameInterval - 2) {
+          lastDraw = tick;
+          drawAt(elapsed);
+          const { index } = sceneAt(prepared, elapsed);
+          onProgress({
+            percent: Math.min(100, Math.round((elapsed / total) * 100)),
+            sceneIndex: index,
+            sceneCount: scenes.length,
+            elapsedSec: elapsed,
+            totalSec: total,
+            renderer: opts.rendererLabel || 'canvas',
+            quality,
+          });
+        }
         requestAnimationFrame(frame);
       };
       requestAnimationFrame(frame);
     });
 
     // Final frame at 100%.
-    const last = scenes.length - 1;
-    drawFrame(last, durations[last], 1);
-    onProgress({ percent: 100, sceneIndex: last, sceneCount: scenes.length, elapsedSec: total, totalSec: total });
+    drawAt(total);
+    onProgress({
+      percent: 100, sceneIndex: scenes.length - 1, sceneCount: scenes.length,
+      elapsedSec: total, totalSec: total,
+      renderer: opts.rendererLabel || 'canvas', quality,
+    });
     await new Promise((r) => setTimeout(r, 200));
     recorder.stop();
     await stopped;
@@ -2523,17 +2689,71 @@
       mimeType: type,
       ext: type.includes('mp4') ? 'mp4' : 'webm',
       durationSec: Math.round(total * 10) / 10,
-      width: W,
-      height: H,
-      format,
+      width: prepared.width,
+      height: prepared.height,
+      outputWidth: prepared.outputWidth,
+      outputHeight: prepared.outputHeight,
+      format: prepared.format,
+      quality,
+      templateId: (prepared.template && prepared.template.id) || '',
     };
+  }
+
+  /**
+   * Canvas2D renderer. opts adds template + quality (see
+   * prepareRender). Result includes renderer:'canvas'.
+   */
+  async function renderProjectVideo(project, opts = {}) {
+    const prepared = await prepareRender(project, opts);
+    const { width: W, height: H, scenes, durations, total, plans, engine, template } = prepared;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    canvas.className = 'browser-render-canvas';
+    if (opts.container) {
+      opts.container.innerHTML = '';
+      opts.container.appendChild(canvas);
+    }
+    const ctx = canvas.getContext('2d');
+
+    const drawScene = (index, localT, globalProgress) => {
+      if (engine === 'template') {
+        drawTemplateScene(ctx, W, H, scenes[index], index, scenes.length,
+          localT, durations[index], project.topic, prepared.subtitleStyle, globalProgress, template);
+      } else {
+        drawToonScene(ctx, W, H, plans[index], scenes.length,
+          localT, durations[index], project.topic, prepared.subtitleStyle, globalProgress);
+      }
+    };
+    const drawAt = (elapsed) => {
+      const clamped = Math.min(elapsed, total);
+      const { index, localT } = sceneAt(prepared, clamped);
+      drawSceneTransition(ctx, W, H, drawScene, index, localT, durations[index],
+        template, total > 0 ? clamped / total : 1, scenes.length);
+    };
+
+    const result = await recordCanvas(canvas, prepared, drawAt, { ...opts, rendererLabel: 'canvas' });
+    return { ...result, renderer: 'canvas' };
   }
 
   window.BrowserRender = {
     renderProjectVideo,
     isSupported,
     FORMATS,
+    // Shared internals for the WebGPU renderer (public/webgpu-render.js):
+    // same scene drawing, timing, capture and upload behaviour.
+    _internals: {
+      prepareRender, recordCanvas, sceneAt,
+      makeScenePlan, drawToonScene, drawTemplateScene, drawSceneTransition,
+      preloadSceneImages, pickMimeType, isSupported,
+      resolveQuality, internalSize, templateTransition, transitionProgress,
+      captionAlpha, FORMATS, FPS,
+    },
     // Pure helpers exposed for tests; harmless in production.
-    _test: { deriveDirection, hashSeed },
+    _test: {
+      deriveDirection, hashSeed, resolveQuality, internalSize,
+      templateTransition, transitionProgress, captionAlpha,
+    },
   };
 })();

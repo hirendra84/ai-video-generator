@@ -29,6 +29,7 @@ const social = require('./lib/social');
 const { renderProject, FORMATS, ffmpegAvailable } = require('./lib/render');
 const { toonAvailable, toonUnavailableError, renderToonProject } = require('./lib/toon-render');
 const directionLib = require('./lib/direction');
+const videoTemplates = require('./lib/video-templates');
 
 const ROOT = __dirname;
 // On Vercel (serverless) the app directory is read-only; use /tmp for storage.
@@ -65,6 +66,9 @@ function defaultSettings() {
     sceneCount: 6,
     subtitleStyle: 'pill',
     renderEngine: 'auto', // auto | toon | template
+    templateId: '', // video template id (lib/video-templates.js), '' = none
+    renderer: 'auto', // browser renderer: auto | webgpu | canvas
+    quality: 'auto', // browser render quality: auto | high | balanced | lite
     aiImages: false,
     requireGenerationApproval: true,
     requirePublishingApproval: true,
@@ -96,6 +100,8 @@ function ensureProject(p) {
   if (p.voiceover === undefined) p.voiceover = null;
   if (p.render === undefined) p.render = null;
   if (p.script === undefined) p.script = null;
+  if (!p.templateId && p.options.templateId) p.templateId = p.options.templateId;
+  if (p.templateId && !p.options.templateId) p.options.templateId = p.templateId;
   return p;
 }
 function getProject(db, id) {
@@ -204,10 +210,30 @@ function cleanCreativity(value) {
   return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : undefined;
 }
 /** Merge recognised option fields from a body into project.options. */
+const RENDERERS = ['auto', 'webgpu', 'canvas'];
+const QUALITIES = ['auto', 'high', 'balanced', 'lite'];
 function applyOptions(project, body, settings) {
   const b = body || {};
   const o = project.options;
   const pick = (key, value) => { if (value !== undefined) o[key] = value; };
+  // Video template: when a (new) template is chosen, its defaults seed
+  // the options first; explicit fields in the same body then override.
+  // Re-sending the same templateId does not reset user edits.
+  const tpl = videoTemplates.templateById(b.templateId);
+  if (tpl && (o.templateId !== tpl.id || b.applyTemplate === true)) {
+    Object.assign(o, videoTemplates.templateOptionDefaults(tpl));
+    project.templateId = tpl.id;
+  } else if (tpl) {
+    o.templateId = tpl.id;
+    project.templateId = tpl.id;
+  } else if (b.templateId === '' || b.templateId === null) {
+    o.templateId = '';
+    project.templateId = '';
+  }
+  pick('renderer', RENDERERS.includes(String(b.renderer || '').toLowerCase())
+    ? String(b.renderer).toLowerCase() : undefined);
+  pick('quality', QUALITIES.includes(String(b.quality || '').toLowerCase())
+    ? String(b.quality).toLowerCase() : undefined);
   pick('mode', cleanString(b.mode, 40));
   pick('language', cleanString(b.language, 10));
   pick('format', FORMATS[b.format] ? b.format : undefined);
@@ -229,8 +255,13 @@ function applyOptions(project, body, settings) {
     if (o.creativity === undefined) o.creativity = settings.creativity ?? 0.7;
     o.subtitleStyle = o.subtitleStyle || settings.subtitleStyle || 'pill';
     o.renderEngine = o.renderEngine || settings.renderEngine || 'auto';
+    o.renderer = o.renderer || settings.renderer || 'auto';
+    o.quality = o.quality || settings.quality || 'auto';
+    if (o.templateId === undefined) o.templateId = settings.templateId || '';
+    if (!project.templateId && o.templateId) project.templateId = o.templateId;
     if (o.aiImages === undefined) o.aiImages = Boolean(settings.aiImages);
     o.durationSec = o.durationSec || 60;
+    if (!o.sceneCount) o.sceneCount = settings.sceneCount || 6;
   }
   // Keep legacy top-level fields in sync.
   if (o.mode) project.mode = o.mode;
@@ -248,6 +279,7 @@ function publicProject(p) {
   ensureProject(p);
   return {
     id: p.id, topic: p.topic, prompt: p.prompt || null,
+    templateId: p.templateId || p.options.templateId || '',
     mode: p.mode, language: p.language, durationSec: p.durationSec,
     format: p.options.format || null, voice: p.options.voice || null,
     options: p.options,
@@ -314,11 +346,22 @@ app.get('/api/health', (req, res) => {
     // and uploads the result. Docker/local get the ToonKit engine.
     ffmpegAvailable: canFfmpeg,
     toonAvailable: canToon,
-    engines: { toon: canToon, ffmpeg: canFfmpeg, browser: true },
+    engines: { toon: canToon, ffmpeg: canFfmpeg, browser: true, webgpu: 'client-detected' },
+    browserRenderers: ['auto', 'webgpu', 'canvas'],
+    renderQualities: QUALITIES,
     // Default engine 'auto' resolves to:
     renderEngine: canToon ? 'toon' : (canFfmpeg ? 'ffmpeg' : 'browser'),
   });
 });
+
+// ---------- video templates ----------
+app.get('/api/video-templates', wrap(async (req, res) => {
+  res.json({
+    templates: videoTemplates.publicTemplates(),
+    categories: videoTemplates.CATEGORIES,
+    transitions: videoTemplates.TRANSITIONS,
+  });
+}));
 
 // ---------- projects ----------
 app.get('/api/projects', wrap(async (req, res) => {
@@ -336,6 +379,7 @@ app.post('/api/projects', wrap(async (req, res) => {
     id: crypto.randomBytes(6).toString('hex'),
     topic,
     prompt: prompt || null,
+    templateId: videoTemplates.isValidTemplateId(body.templateId) ? body.templateId : '',
     mode: templates.isFitness(topic, mode) ? 'fitness' : mode,
     language: cleanString(body.language, 10) || db.settings.language,
     durationSec: clampInt(body.durationSec, 10, 600, 60),
@@ -353,7 +397,14 @@ app.post('/api/projects', wrap(async (req, res) => {
     render: null,
     createdAt: new Date().toISOString(),
   };
-  applyOptions(project, { ...body, mode: project.mode }, db.settings);
+  // A chosen template seeds mode/options; an explicit non-default mode
+  // in the body still wins via applyOptions ordering.
+  applyOptions(project, body.mode && body.mode !== 'explainer'
+    ? { ...body, mode: project.mode } : body, db.settings);
+  if (project.templateId) {
+    const tpl = videoTemplates.templateById(project.templateId);
+    if (tpl && (!body.mode || body.mode === 'explainer')) project.mode = tpl.mode;
+  }
   db.projects.push(project);
   saveDb(db);
   res.status(201).json(fullProject(project));
@@ -418,9 +469,16 @@ app.get('/api/topics', wrap(async (req, res) => {
 }));
 
 // ---------- stage implementations (shared by endpoints + pipeline) ----------
+function projectTemplate(project) {
+  return videoTemplates.templateById(
+    project.templateId || (project.options && project.options.templateId));
+}
+
 async function doScript(project, cfg, overrides = {}) {
   const o = project.options;
+  const tpl = projectTemplate(project);
   const opts = {
+    template: tpl,
     topic: project.topic,
     language: overrides.language || o.language || project.language,
     mode: project.mode,
@@ -443,6 +501,7 @@ async function doScript(project, cfg, overrides = {}) {
       script.aiError = 'No LLM API key available for an AI script. Add your own key in Settings (Bring Your Own Key) — this is the offline template script.';
     }
   }
+  if (tpl && !script.templateId) script.templateId = tpl.id;
   project.script = script;
   project.status = 'scripted';
   return script;
@@ -454,7 +513,8 @@ function doScenes(project, sceneCount) {
     ? clampInt(sceneCount, 1, 30, undefined)
     : (project.options.sceneCount || undefined);
   project.scenes = directionLib.ensureScenesDirection(templates.planScenes(
-    project.script, project.options.durationSec || project.durationSec || 60, count), project.topic);
+    project.script, project.options.durationSec || project.durationSec || 60, count,
+    projectTemplate(project)), project.topic);
   project.subtitles = project.scenes.map((s, i) => ({
     index: i + 1, text: s.narration, sceneId: s.id,
   }));
@@ -549,7 +609,7 @@ async function doSeo(project, cfg, { ai = true, useTemplate = false } = {}) {
   const wantAi = ai !== false && !useTemplate;
   if (wantAi && cfg.configured) {
     try {
-      const out = await llm.aiSeo({ project, config: cfg });
+      const out = await llm.aiSeo({ project, config: cfg, template: projectTemplate(project) });
       seo = out.seo;
       meta = { source: out.provider, provider: out.provider, model: out.model, ...(out.modelNote ? { modelNote: out.modelNote } : {}) };
     } catch (err) {
@@ -826,6 +886,8 @@ app.post('/api/projects/:id/render', wrap(async (req, res) => {
   applyOptions(project, {
     format: req.body?.format, subtitleStyle: req.body?.subtitleStyle,
     renderEngine: req.body?.renderEngine, aiImages: req.body?.aiImages,
+    templateId: req.body?.templateId, renderer: req.body?.renderer,
+    quality: req.body?.quality,
   }, db.settings);
   const result = await doRender(project, {
     format: req.body?.format || project.options.format || db.settings.format,
@@ -909,13 +971,22 @@ app.post('/api/projects/:id/render/upload',
       const stale = path.join(OUTPUT_DIR, `${project.id}.${other}`);
       if (fs.existsSync(stale)) fs.rmSync(stale, { force: true });
     }
-    const uploadEngine = ['browser-toon', 'browser-template'].includes(req.query.engine)
+    const uploadEngine = ['browser-toon', 'browser-template', 'browser-webgpu'].includes(req.query.engine)
       ? req.query.engine : 'browser';
+    const renderer = RENDERERS.includes(String(req.query.renderer || '').toLowerCase())
+      ? String(req.query.renderer).toLowerCase()
+      : (uploadEngine === 'browser-webgpu' ? 'webgpu' : 'canvas');
+    const quality = QUALITIES.includes(String(req.query.quality || '').toLowerCase())
+      ? String(req.query.quality).toLowerCase() : (project.options.quality || 'auto');
     project.render = {
       file, format, subtitleStyle, width, height, durationSec,
-      engine: uploadEngine, sizeBytes,
+      engine: uploadEngine, renderer, quality,
+      templateId: project.templateId || project.options.templateId || '',
+      sizeBytes,
       renderedAt: new Date().toISOString(),
     };
+    project.options.renderer = renderer;
+    project.options.quality = quality;
     project.options.format = format;
     project.options.subtitleStyle = subtitleStyle;
     project.status = 'completed';
@@ -1202,6 +1273,16 @@ app.put('/api/settings', wrap(async (req, res) => {
     db.settings.renderEngine = String(body.renderEngine).toLowerCase();
   }
   if ('aiImages' in body) db.settings.aiImages = Boolean(body.aiImages);
+  if ('renderer' in body && RENDERERS.includes(String(body.renderer || '').toLowerCase())) {
+    db.settings.renderer = String(body.renderer).toLowerCase();
+  }
+  if ('quality' in body && QUALITIES.includes(String(body.quality || '').toLowerCase())) {
+    db.settings.quality = String(body.quality).toLowerCase();
+  }
+  if ('templateId' in body
+    && (body.templateId === '' || videoTemplates.isValidTemplateId(body.templateId))) {
+    db.settings.templateId = body.templateId || '';
+  }
   saveDb(db);
   res.json(settingsView(db, req));
 }));

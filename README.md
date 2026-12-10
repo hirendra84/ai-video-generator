@@ -20,6 +20,18 @@ quota. No key? The studio still works offline in template mode.
 
 ## Highlights
 
+- **Video templates** — 12 ready-made video types (Hindi Explainer,
+  Story/Reel Drama, Fitness Workout, Tutorial, Motivational, Facts/News,
+  Product Promo, Comedy Skit, Educational Lecture, Travel Vlog, Finance
+  Tips, Tech Review). Pick one in the gallery or as step 1 of Quick
+  Generate; it sets script beats, cast, palette, transitions, pacing,
+  captions and SEO hints, and everything stays editable afterwards.
+- **WebGPU rendering, low load** — on serverless hosts the browser renders
+  your video; where WebGPU is available the GPU composites scenes with
+  smooth template transitions, palette glow, particles and vignette.
+  Quality selector (Auto/High/Balanced/Lite) caps internal resolution so
+  rendering stays light, with an automatic WebGPU → Canvas → template-card
+  fallback chain.
 - **Quick Generate** — type one prompt, pick language/format/duration/
   style/voice, and watch the pipeline build your video stage by stage with
   a progress stepper and human review at every stage (or auto-approve all).
@@ -52,8 +64,10 @@ quota. No key? The studio still works offline in template mode.
 ## How it works
 
 1. **Add your API key** in Settings (any supported provider; auto-detected).
-2. **Quick Generate**: type what you want — e.g. "Why does UPI fail at
-   night?" or "Beginner home chest workout" — choose options, press start.
+2. **Pick a template** (Video Templates page, or step 1 of Quick
+   Generate) for the type of video you want, then type what you want —
+   e.g. "Why does UPI fail at night?" or "Beginner home chest workout" —
+   adjust options if you like, and press start.
 3. **Review each stage**: Topic → Script → Scenes → Voiceover → Render →
    SEO. Approve & continue, edit inline, or regenerate just that stage.
 4. **Publish**: connect YouTube / Instagram / Facebook in Settings, review
@@ -169,6 +183,58 @@ studio generates one background image per scene and uses it behind the
 characters. It spends image-generation quota per scene, so it is opt-in;
 failures fall back to drawn backgrounds. Keys are never stored.
 
+## Video templates
+
+`GET /api/video-templates` returns the catalog defined in
+`lib/video-templates.js`. Each template defines: id/name/description/
+category/icon, mode, language, default duration/format/scene count,
+script **beats** (hook → … → closing, with purpose and emotion), visual
+**palette** (background gradient, accents, sky), character set with
+default expressions/actions, background set, prop hints, caption style,
+transition style + duration (fade/slide/zoom/wipe/none), camera style,
+pacing curve (per-beat duration weights), typography scale, music/SFX
+mood labels, tone/creativity defaults, voice, and SEO hashtag/tag hints.
+
+Applying a template (project creation, pipeline stages, Video Editor, or
+`PUT /api/projects/:id` with `options.templateId`) seeds the project
+options — explicit fields in the same request always win, and re-sending
+the same template never resets your edits (`applyTemplate:true` forces a
+re-seed). The AI script prompt includes the template's beats and style;
+offline template mode generates one directed section per beat from the
+template's own lines. Scene planning weights durations by the pacing
+curve and rotates cast/set through the template world. The project stores
+`templateId` end to end, and SEO merges the template's hashtag hints.
+
+## WebGPU rendering and quality (low load)
+
+Browser rendering (`public/browser-render.js` +
+`public/webgpu-render.js`) is used where the host has no FFmpeg/ToonKit
+(e.g. Vercel). Scenes are drawn by the shared Canvas2D character engine
+into reused offscreen canvases; the WebGPU pass composites current +
+incoming scenes on the GPU with the template transition, palette glow,
+drifting particles, vignette, subtle colour grade and optional grain.
+Textures, buffers and pipeline are created once and reused; there are no
+per-frame allocations in the hot loop beyond the required command
+encoder. Capture (`canvas.captureStream` + MediaRecorder), voiceover
+mixing and chunked upload are identical for both renderers.
+
+| Setting | Effect |
+|---|---|
+| **Renderer: Auto** (default) | WebGPU when `navigator.gpu` provides an adapter/device, otherwise Canvas characters. |
+| **Renderer: WebGPU** | Prefer GPU effects; still falls back to Canvas rather than failing if unavailable (the UI tells you). |
+| **Renderer: Canvas** | Skip the GPU entirely (compatibility / debugging). |
+| **Quality: Auto** | High on strong devices, Balanced normally, Lite on low-memory/low-core devices. |
+| **Quality: High** | Internal 1080×1920 (9:16), full effects, 10 Mbps. |
+| **Quality: Balanced** | Internal 720×1280, reduced effects, 6 Mbps — recommended, ~half the pixels. |
+| **Quality: Lite** | Internal 540×960, particles/grain off, 3.5 Mbps — lightest load. |
+
+Frames are paced to 30fps and the render clock (and audio) pauses while
+the tab is hidden, so narration stays in sync; keep the tab visible for
+the smoothest result. Editing polish is deliberately subtle: eased
+transitions, captions that fade in/out, palette-matched progress bar and
+caption-safe margins. The finished render records `renderer`, `quality`
+and `templateId`, shown in the Editor, review and final screens.
+
 ## Architecture
 
 ```
@@ -178,6 +244,7 @@ fully-automated-ai-video-studio/
 │   ├── llm.js         Multi-provider LLM layer + TTS (Gemini/OpenAI)
 │   ├── social.js      YouTube / Instagram / Facebook publishing APIs
 │   ├── templates.js   Offline topics/scripts/scenes/SEO (+ fitness)
+│   ├── video-templates.js  12 video-type templates (beats/palette/pacing)
 │   ├── direction.js   Scene direction enums + seeded variation
 │   ├── toon-render.js ToonKit character engine driver (Python)
 │   └── render.js      FFmpeg template-card renderer (MP4, H.264+AAC)
@@ -186,7 +253,8 @@ fully-automated-ai-video-studio/
 ├── public/            Premium vanilla-JS frontend (no build step)
 │   ├── index.html     Home, Quick Generate, Guide + 10 studio sections
 │   ├── app.js
-│   ├── browser-render.js  Browser character renderer (canvas)
+│   ├── browser-render.js  Browser character renderer (canvas, quality/transitions)
+│   ├── webgpu-render.js   WebGPU compositing renderer + fallback chain
 │   └── style.css
 ├── api/index.js       Vercel serverless entry point
 ├── vercel.json        Vercel routing config
@@ -250,13 +318,14 @@ configuration at all.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/health` | Status, LLM key configured (boolean only), `ffmpegAvailable` + `renderEngine` |
+| `GET /api/health` | Status, LLM key configured (boolean only), `ffmpegAvailable`, `engines` (incl. `webgpu: client-detected`), `browserRenderers`, `renderQualities` |
+| `GET /api/video-templates` | Video template catalog (12 templates + categories + transitions) |
 | `GET /api/providers` | Supported LLM providers/models |
 | `GET /api/dashboard` | Stats + recent projects |
 | `GET /api/topics?theme=&ai=1` | Topic ideas (templates or AI) |
 | `POST /api/llm/test` | Test the BYOK key/provider/model with a tiny AI call |
 | `POST /api/llm/models` | List latest models available to the BYOK key (dynamic discovery; `{scope:"tts"}` for the voiceover key) |
-| `POST /api/projects` | Create project `{prompt/topic, mode, language, format, tone, creativity, sceneCount, …}` |
+| `POST /api/projects` | Create project `{prompt/topic, templateId, renderer, quality, mode, language, format, tone, creativity, sceneCount, …}` (template seeds defaults; explicit fields win) |
 | `POST /api/projects/:id/pipeline/:stage` | Run one automated stage: `topic`, `script`, `scenes`, `voiceover`, `render`, `seo` |
 | `POST/PUT /api/projects/:id/script` | Generate / save script |
 | `POST/PUT /api/projects/:id/scenes` | Plan / save scenes |
@@ -265,7 +334,7 @@ configuration at all.
 | `PUT /api/projects/:id/subtitles` | Edit subtitles |
 | `POST /api/projects/:id/render` | Render with `renderEngine: auto/toon/template` (structured `TOON_UNAVAILABLE` / `FFMPEG_MISSING` errors drive browser character fallback) |
 | `POST /api/projects/:id/scene-images` | Generate AI background image per scene with the BYOK key (opt-in) |
-| `POST /api/projects/:id/render/upload?format=&durationSec=&width=&height=` | Upload a browser-rendered MP4/WebM (raw body, max 50 MB) |
+| `POST /api/projects/:id/render/upload?engine=&renderer=&quality=&format=&durationSec=&width=&height=` | Upload a browser-rendered MP4/WebM (raw body or ~3 MB chunks, max 50 MB); `engine` may be `browser-webgpu` |
 | `GET /api/videos` | Completed videos |
 | `POST/PUT /api/projects/:id/seo` | Generate / save platform SEO |
 | `POST /api/projects/:id/publishing` + `/publishing/approve` | Manual posting packages + approval |
@@ -280,7 +349,11 @@ configuration at all.
   image/video tools — there is no public API for hosted AI video models
   in a standalone app, so the built-in export is animated characters,
   not AI-generated motion footage. Browser rendering is real-time: keep
-  the tab open while it records.
+  the tab open and visible while it records (the clock pauses when
+  hidden). WebGPU needs a recent Chrome/Edge-class browser and a working
+  GPU adapter; otherwise the Canvas renderer is used automatically.
+  Balanced/Lite quality renders below 1080p internally to keep load low —
+  pick High when you want full resolution.
 - **Social APIs have gatekeepers**: Meta app review and YouTube OAuth
   consent are platform requirements no tool can bypass. The Guide explains
   them; manual posting always works.

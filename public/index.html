@@ -20,6 +20,7 @@
     <nav id="nav">
       <button data-section="home" class="active"><img src="https://img.icons8.com/fluency/96/home.png" alt="">Home</button>
       <button data-section="quick"><img src="https://img.icons8.com/fluency/96/sparkles.png" alt="">Quick Generate</button>
+      <button data-section="templates"><img src="https://img.icons8.com/fluency/96/layers.png" alt="">Video Templates</button>
       <button data-section="guide"><img src="https://img.icons8.com/fluency/96/book.png" alt="">Guide</button>
       <div class="nav-label">Manual studio</div>
       <button data-section="dashboard"><img src="https://img.icons8.com/fluency/96/dashboard.png" alt="">Dashboard</button>
@@ -153,7 +154,13 @@
       </div>
 
       <div class="glass prompt-box" id="quickForm">
-        <label class="field" for="qPrompt"><span>Your idea</span></label>
+        <div class="template-picker-head">
+          <span class="field-label">1 · Choose a video template</span>
+          <span class="hint" style="margin:0">Sets structure, look, pacing and captions. You can change everything after.</span>
+        </div>
+        <div id="qTemplateGrid" class="template-grid compact" role="radiogroup" aria-label="Video template"></div>
+        <p class="hint" id="qTemplateNote" style="margin:10px 0 18px"></p>
+        <label class="field" for="qPrompt"><span>2 · Your idea</span></label>
         <textarea id="qPrompt" placeholder="What do you want to generate? e.g. Why does your phone battery drain faster in winter? Explain it simply in Hindi with a surprising twist."></textarea>
         <div class="options-grid">
           <label class="field"><span>Language</span>
@@ -194,6 +201,22 @@
               <option value="template">Template cards</option>
             </select>
           </label>
+          <label class="field"><span>Browser renderer</span>
+            <select id="qRenderer">
+              <option value="auto" selected>Auto — WebGPU if available</option>
+              <option value="webgpu">WebGPU (GPU effects)</option>
+              <option value="canvas">Canvas (compatibility)</option>
+            </select>
+            <small class="field-note" id="qRendererNote">Checking WebGPU support…</small>
+          </label>
+          <label class="field"><span>Render quality (load)</span>
+            <select id="qQuality">
+              <option value="auto" selected>Auto — fits your device</option>
+              <option value="high">High — 1080p, full effects</option>
+              <option value="balanced">Balanced — 720p, low load</option>
+              <option value="lite">Lite — 540p, lightest</option>
+            </select>
+          </label>
           <label class="field"><span>AI scene images</span>
             <span class="switch" style="margin-top:6px">
               <input type="checkbox" id="qAiImages">
@@ -221,6 +244,28 @@
         <div id="qStagePanel"></div>
         <div id="qFinal"></div>
       </div>
+    </section>
+
+    <!-- ================= VIDEO TEMPLATES ================= -->
+    <section id="section-templates" class="panel">
+      <div class="page-head">
+        <img src="https://img.icons8.com/fluency/96/layers.png" alt="">
+        <div>
+          <h1>Video Templates</h1>
+          <p class="hint" style="margin-bottom:0">Pick what type of video you want to create. A template sets the
+          script structure, characters, colours, transitions, pacing and captions — then Quick Generate
+          builds it with a subtle, polished editing style. Rendering runs on WebGPU where available,
+          at a quality that keeps your device load low.</p>
+        </div>
+      </div>
+      <div class="template-toolbar">
+        <label class="field template-search"><span>Search templates</span>
+          <input type="search" id="templateSearch" placeholder="e.g. fitness, story, finance…">
+        </label>
+        <div id="templateCategories" class="category-chips" role="group" aria-label="Template category"></div>
+      </div>
+      <div id="templateGallery" class="template-grid"></div>
+      <p class="hint" id="templateGalleryNote" style="margin-top:14px"></p>
     </section>
 
     <!-- ================= GUIDE ================= -->
@@ -366,6 +411,34 @@
           </ul>
         </div>
       </div>
+
+      <div class="glass guide-step">
+        <div class="guide-icon"><img src="https://img.icons8.com/fluency/96/layers.png" alt=""><span class="step-num">8</span></div>
+        <div class="guide-body">
+          <h3>Templates, WebGPU rendering and quality</h3>
+          <p>Start from a <a href="#" data-goto="templates">video template</a> — Hindi Explainer, Story Drama,
+          Fitness, Tutorial, Finance Tips and more. The template guides the AI script (beats, cast, sets,
+          props), sets duration, format, captions and transitions, and gives the finished video one
+          consistent look. Everything stays editable after you pick.</p>
+          <ul>
+            <li><strong>WebGPU renderer:</strong> on hosts without server FFmpeg (like Vercel), your browser
+            renders the video. Where WebGPU is available (recent Chrome/Edge), the GPU composites scenes
+            with smooth template transitions, palette glow, particles and a vignette — character drawing
+            is shared with the Canvas renderer, so the cast looks identical.</li>
+            <li><strong>Fallback chain:</strong> WebGPU → Canvas characters → template cards. If WebGPU is
+            unavailable the studio falls back automatically and tells you which renderer was used.
+            You can force Auto / WebGPU / Canvas in Quick Generate or the Video Editor.</li>
+            <li><strong>Quality = load:</strong> High renders 1080×1920, Balanced 720×1280 (recommended,
+            about half the pixels), Lite 540×960 with effects reduced. Auto picks from your device.
+            Frames are paced to 30fps and rendering pauses while the tab is hidden, so keep the tab
+            visible until the upload finishes.</li>
+            <li><strong>Editing style:</strong> eased fade/slide/zoom/wipe transitions per template,
+            captions that fade in and out, a palette-matched progress bar and caption-safe margins —
+            subtle on purpose, so narration stays the focus.</li>
+          </ul>
+          <button class="primary" data-goto="templates"><img src="https://img.icons8.com/fluency/96/layers.png" alt="">Browse templates</button>
+        </div>
+      </div>
     </section>
 
     <!-- ================= DASHBOARD ================= -->
@@ -509,6 +582,26 @@
               <option value="toon">Toon characters</option>
               <option value="template">Template cards</option>
             </select></label>
+          <label class="field"><span>Video template</span>
+            <select id="editorTemplate"></select>
+            <small class="field-note" id="editorTemplateNote">Template sets look, transitions and pacing for the render.</small>
+          </label>
+          <label class="field"><span>Browser renderer</span>
+            <select id="editorRenderer">
+              <option value="auto" selected>Auto — WebGPU if available</option>
+              <option value="webgpu">WebGPU (GPU effects)</option>
+              <option value="canvas">Canvas (compatibility)</option>
+            </select>
+            <small class="field-note" id="editorRendererNote"></small>
+          </label>
+          <label class="field"><span>Render quality (load)</span>
+            <select id="editorQuality">
+              <option value="auto" selected>Auto — fits your device</option>
+              <option value="high">High — 1080p, full effects</option>
+              <option value="balanced">Balanced — 720p, low load</option>
+              <option value="lite">Lite — 540p, lightest</option>
+            </select>
+          </label>
           <label class="field"><span>AI scene images</span>
             <span class="switch" style="margin-top:6px">
               <input type="checkbox" id="editorAiImages">
@@ -744,6 +837,7 @@
 </div>
 <div id="toastWrap" aria-live="polite"></div>
 <script src="browser-render.js"></script>
+<script src="webgpu-render.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
